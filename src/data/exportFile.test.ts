@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { EPOCH, MUSCLE_GROUPS, defaultSettings } from '../domain/model';
-import type { Exercise, MuscleGroup, Settings, Workout } from '../domain/model';
+import type { Exercise, Settings, Workout } from '../domain/model';
 import {
-  dedupeById, mergeImport, parseExport, planImport, replaceImport, toJson,
+  dedupeById, mergeImport, parseExport, planImport, planReplace, replaceImport, toJson,
 } from './exportFile';
 import type { ExportFile } from './exportFile';
 
+const NOW = '2026-12-01T00:00:00.000Z';
 const T = '2026-11-10T17:00:00.000Z';
 const bench: Exercise = { id: 'e1', name: 'Bankdrücken', group: 'CHEST', kind: 'WEIGHT_REPS', archived: false, updatedAt: T };
 const pushups: Exercise = { id: 'e2', name: 'Liegestütze', group: 'CHEST', kind: 'REPS_ONLY', archived: true, updatedAt: T };
@@ -97,7 +98,7 @@ describe('exportFile', () => {
       exercises: [{ ...bench, name: 'Anders' }, pushups],
       workouts: [{ ...full, finishedAt: '2026-11-10T19:00:00.000Z' }, quick],
     });
-    const m = mergeImport(existing, incoming);
+    const m = mergeImport(existing, incoming, NOW);
     expect(m.exercises).toEqual([bench, pushups]);
     expect(m.workouts).toEqual([full, quick]);
     expect(m.settings).toEqual(defaultSettings());
@@ -109,7 +110,7 @@ describe('exportFile', () => {
       exercises: [], workouts: [],
       deleted: [{ kind: 'workout', id: 'w1', deletedAt: T }, { kind: 'exercise', id: 'e1', deletedAt: T }],
     });
-    const m = mergeImport(existing, incoming);
+    const m = mergeImport(existing, incoming, NOW);
     expect(m.exercises).toEqual(existing.exercises);
     expect(m.workouts).toEqual(existing.workouts);
   });
@@ -180,8 +181,6 @@ describe('exportFile', () => {
     expect(d.deleted[0].deletedAt).toBe(T);
   });
 
-  const NOW = '2026-12-01T00:00:00.000Z';
-
   it('replace_createsTombstonesForMissingLocalEntries', () => {
     const existing = file({ deleted: [] });
     const incoming = file({ exercises: [bench], workouts: [full], deleted: [] });
@@ -218,8 +217,93 @@ describe('exportFile', () => {
     for (const w of ['token', 'secret', 'password']) expect(t).not.toContain(w);
   });
 
-  it('keeps group typing', () => {
-    const g: MuscleGroup = 'ABS';
-    expect(g).toBe('ABS');
+  it('merge_resurrectsEntryWithExistingTombstone_dropsTombstone_andRestamps', () => {
+    const existing = file({
+      exercises: [], workouts: [],
+      deleted: [{ kind: 'workout', id: 'w1', deletedAt: T }, { kind: 'exercise', id: 'e1', deletedAt: T }],
+    });
+    const incoming = file({ deleted: [] });
+    const m = mergeImport(existing, incoming, NOW);
+    expect(m.workouts.find((w) => w.id === 'w1')?.updatedAt).toBe(NOW);
+    expect(m.exercises.find((e) => e.id === 'e1')?.updatedAt).toBe(NOW);
+    expect(m.workouts.find((w) => w.id === 'w2')?.updatedAt).toBe(T);
+    expect(m.exercises.find((e) => e.id === 'e2')?.updatedAt).toBe(T);
+    expect(m.deleted.some((t) => t.id === 'w1' || t.id === 'e1')).toBe(false);
+  });
+
+  it('merge_leavesNoIdBothLiveAndTombstoned', () => {
+    const tombs = (...ids: string[]) => ids.map((id) => ({ kind: 'workout' as const, id, deletedAt: T }));
+    const cases: [ExportFile, ExportFile][] = [
+      [file({ workouts: [full], deleted: tombs('w2', 'w1') }), file({ deleted: tombs('w1', 'w2') })],
+      [file({ workouts: [], deleted: tombs('w1') }), file({ workouts: [full, quick], deleted: tombs('w2') })],
+      [file({ deleted: [] }), file({ deleted: tombs('w1', 'w2') })],
+    ];
+    for (const [ex, inc] of cases) {
+      const m = mergeImport(ex, inc, NOW);
+      for (const t of m.deleted) {
+        const list = t.kind === 'workout' ? m.workouts : m.exercises;
+        expect(list.some((x) => x.id === t.id)).toBe(false);
+      }
+    }
+  });
+
+  it('merge_incomingTombstoneForLiveExistingEntry_isIgnored', () => {
+    const existing = file({ deleted: [] });
+    const incoming = file({ exercises: [], workouts: [], deleted: [{ kind: 'workout', id: 'w1', deletedAt: T }] });
+    const m = mergeImport(existing, incoming, NOW);
+    expect(m.workouts.map((w) => w.id)).toEqual(['w1', 'w2']);
+    expect(m.deleted).toEqual([]);
+  });
+
+  it('merge_dedupesIncomingDuplicates', () => {
+    const incoming = file({ exercises: [bench, { ...bench, name: 'X' }], workouts: [full, { ...full, date: '2026-01-01' }] });
+    const m = mergeImport(file({ exercises: [], workouts: [], deleted: [] }), incoming, NOW);
+    expect(m.exercises).toEqual([bench]);
+    expect(m.workouts).toEqual([full]);
+  });
+
+  it('replace_dedupesIncomingDuplicates', () => {
+    const incoming = file({ exercises: [bench, { ...bench, name: 'X' }], workouts: [full, full], deleted: [] });
+    const r = replaceImport(file({ deleted: [] }), incoming, NOW);
+    expect(r.exercises).toHaveLength(1);
+    expect(r.exercises[0].name).toBe('Bankdrücken');
+    expect(r.workouts).toHaveLength(1);
+  });
+
+  it('parse_rejectsDuplicateSetIdsInWorkout', () => {
+    const e = err(mutate((o) => { o.workouts[0].sets[1].id = 's1'; }));
+    expect(e).toContain('w1');
+    expect(e).toContain('doppelte');
+  });
+
+  it('parse_normalisesDuplicateExerciseOrder', () => {
+    const f = ok(mutate((o) => { o.workouts[0].exerciseOrder = ['e2', 'e1', 'e2', 'e1']; }));
+    expect(f.workouts[0].exerciseOrder).toEqual(['e2', 'e1']);
+  });
+
+  it('planReplace_countsRemovalsAndAdditions', () => {
+    const existing = file({ exercises: [bench], workouts: [full] });
+    const incoming = file({ exercises: [bench, pushups, pushups], workouts: [quick] });
+    expect(planReplace(existing, incoming)).toEqual({
+      removeExercises: 0, removeWorkouts: 1, addExercises: 1, addWorkouts: 1,
+    });
+  });
+
+  it('planReplace_partialExport_showsLargeRemovalCount', () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ ...full, id: `m${i}` }));
+    const p = planReplace(file({ workouts: many }), file({ workouts: [many[0]] }));
+    expect(p.removeWorkouts).toBe(49);
+    expect(p.addWorkouts).toBe(0);
+  });
+
+  it('parse_v1MissingSettingsGroup_isRejected', () => {
+    const v1 = {
+      formatVersion: 1, exercises: [], workouts: [],
+      settings: {
+        groups: Object.fromEntries(MUSCLE_GROUPS.filter((g) => g !== 'ABS').map((g) => [g, { goalPerWeek: 2, minPauseDays: 1 }])),
+        minSetsPerDay: 3, minRestDaysPerWeek: 1,
+      },
+    };
+    expect(err(JSON.stringify(v1))).toContain('ABS');
   });
 });

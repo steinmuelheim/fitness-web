@@ -124,6 +124,14 @@ function quickEntry(v: unknown, path: string): QuickEntry | null {
   };
 }
 
+function sets(v: unknown, path: string, workoutId: string): LoggedSet[] {
+  const list = arr(v, path).map((s, i) => loggedSet(s, `${path}[${i}]`));
+  if (new Set(list.map((s) => s.id)).size !== list.length) {
+    fail(`Training ${short(workoutId)}: doppelte Satz-IDs`);
+  }
+  return list;
+}
+
 function workout(v: unknown, path: string, v1: boolean): Workout {
   const o = obj(v, path);
   return {
@@ -131,8 +139,8 @@ function workout(v: unknown, path: string, v1: boolean): Workout {
     date: localDate(o.date, `${path}.date`),
     startedAt: instant(o.startedAt, `${path}.startedAt`),
     finishedAt: o.finishedAt === null || o.finishedAt === undefined ? null : instant(o.finishedAt, `${path}.finishedAt`),
-    exerciseOrder: arr(o.exerciseOrder, `${path}.exerciseOrder`).map((e, i) => id(e, `${path}.exerciseOrder[${i}]`)),
-    sets: arr(o.sets, `${path}.sets`).map((s, i) => loggedSet(s, `${path}.sets[${i}]`)),
+    exerciseOrder: [...new Set(arr(o.exerciseOrder, `${path}.exerciseOrder`).map((e, i) => id(e, `${path}.exerciseOrder[${i}]`)))],
+    sets: sets(o.sets, `${path}.sets`, o.id as string),
     quick: quickEntry(o.quick === undefined ? null : o.quick, `${path}.quick`),
     updatedAt: stamp(o, path, v1),
   };
@@ -229,25 +237,67 @@ export function planImport(existing: ExportFile, incoming: ExportFile): ImportPl
   return { newExercises, newWorkouts, conflictingIds };
 }
 
-/** Existing entries win on the same id; incoming tombstones never delete anything. */
-export function mergeImport(existing: ExportFile, incoming: ExportFile): ExportFile {
+/**
+ * Existing entries win on the same id; incoming tombstones never delete anything.
+ * An incoming live entry whose id has an existing tombstone is resurrected
+ * (tombstone dropped, entry stamped with nowIso).
+ */
+export function mergeImport(existing: ExportFile, rawIncoming: ExportFile, nowIso: IsoInstant): ExportFile {
+  const incoming = dedupeById(rawIncoming).file;
   const exIds = new Set(existing.exercises.map((e) => e.id));
   const woIds = new Set(existing.workouts.map((w) => w.id));
-  const exercises = [...existing.exercises, ...incoming.exercises.filter((e) => !exIds.has(e.id))];
-  const workouts = [...existing.workouts, ...incoming.workouts.filter((w) => !woIds.has(w.id))];
+  const tomb = new Set(existing.deleted.map((t) => `${t.kind}:${t.id}`));
+  const resurrected = new Set<string>();
+  const exercises = [
+    ...existing.exercises,
+    ...incoming.exercises
+      .filter((e) => !exIds.has(e.id))
+      .map((e) => {
+        if (!tomb.has(`exercise:${e.id}`)) return e;
+        resurrected.add(`exercise:${e.id}`);
+        return { ...e, updatedAt: nowIso };
+      }),
+  ];
+  const workouts = [
+    ...existing.workouts,
+    ...incoming.workouts
+      .filter((w) => !woIds.has(w.id))
+      .map((w) => {
+        if (!tomb.has(`workout:${w.id}`)) return w;
+        resurrected.add(`workout:${w.id}`);
+        return { ...w, updatedAt: nowIso };
+      }),
+  ];
   const live = new Set([
     ...exercises.map((e) => `exercise:${e.id}`),
     ...workouts.map((w) => `workout:${w.id}`),
   ]);
   const deleted = firstWins(
-    [...existing.deleted, ...incoming.deleted.filter((t) => !live.has(`${t.kind}:${t.id}`))],
+    [...existing.deleted, ...incoming.deleted].filter((t) => !live.has(`${t.kind}:${t.id}`)),
     (t) => `${t.kind}:${t.id}`,
   );
   return { formatVersion: 2, exercises, workouts, settings: existing.settings, deleted };
 }
 
+export interface ReplacePlan { removeExercises: number; removeWorkouts: number; addExercises: number; addWorkouts: number }
+
+export function planReplace(existing: ExportFile, rawIncoming: ExportFile): ReplacePlan {
+  const incoming = dedupeById(rawIncoming).file;
+  const exIn = new Set(incoming.exercises.map((e) => e.id));
+  const woIn = new Set(incoming.workouts.map((w) => w.id));
+  const exEx = new Set(existing.exercises.map((e) => e.id));
+  const woEx = new Set(existing.workouts.map((w) => w.id));
+  return {
+    removeExercises: [...exEx].filter((x) => !exIn.has(x)).length,
+    removeWorkouts: [...woEx].filter((x) => !woIn.has(x)).length,
+    addExercises: [...exIn].filter((x) => !exEx.has(x)).length,
+    addWorkouts: [...woIn].filter((x) => !woEx.has(x)).length,
+  };
+}
+
 /** Incoming data replaces local data; local entries missing in the import become tombstones. */
-export function replaceImport(existing: ExportFile, incoming: ExportFile, nowIso: IsoInstant): ExportFile {
+export function replaceImport(existing: ExportFile, rawIncoming: ExportFile, nowIso: IsoInstant): ExportFile {
+  const incoming = dedupeById(rawIncoming).file;
   const exercises = incoming.exercises.map((e) => ({ ...e, updatedAt: nowIso }));
   const workouts = incoming.workouts.map((w) => ({ ...w, updatedAt: nowIso }));
   const exIds = new Set(exercises.map((e) => e.id));
