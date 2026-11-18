@@ -3,7 +3,7 @@ import Dexie from 'dexie';
 import { defaultSettings, EPOCH, MUSCLE_GROUPS, type Exercise, type LoggedSet, type Settings, type Workout } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
 import { FitnessDb } from './db';
-import { FitnessRepository } from './repository';
+import { FitnessRepository, ImportBaseChangedError } from './repository';
 
 let counter = 0;
 let dbName = '';
@@ -411,5 +411,102 @@ describe('writeOwnWorkout', () => {
     await repo.saveWorkout(workout('a', { finishedAt: null }));
     await expect(repo.writeOwnWorkout('a', 'running', workout('b', { finishedAt: null }))).rejects.toThrow();
     expect((await repo.workoutsNow()).map(w => w.id)).toEqual(['a']);
+  });
+});
+
+describe('applyImportResult / importSnapshot', () => {
+  const T_IMPORT = '2026-12-01T00:00:00.000Z';
+  const settingsOut = { ...defaultSettings(), minSetsPerDay: 6, updatedAt: T_IMPORT };
+  const result = (p: Partial<import('./exportFile').ExportFile> = {}): import('./exportFile').ExportFile => ({
+    formatVersion: 2, exercises: [pull], workouts: [workout('new')], settings: settingsOut,
+    deleted: [{ kind: 'workout', id: 'gone', deletedAt: T_IMPORT }], ...p,
+  });
+
+  it('applyImportResult_replacesFinishedData_keepsRunningWorkout', async () => {
+    await repo.saveExercise(bench);
+    await repo.saveWorkout(workout('old'));
+    await repo.saveWorkout(workout('run', { finishedAt: null, sets: [] }));
+    await repo.deleteWorkout('old'); // a tombstone that the result does not carry
+    await repo.saveWorkout(workout('old2'));
+    const running = (await repo.runningWorkout())!;
+    await repo.applyImportResult(result());
+    expect((await repo.exercisesNow()).map(e => e.id)).toEqual(['e2']);
+    expect((await repo.workoutsNow()).map(w => w.id).sort()).toEqual(['new', 'run']);
+    expect(await repo.runningWorkout()).toEqual(running); // not deleted, not overwritten
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'gone', deletedAt: T_IMPORT }]);
+    expect(await repo.settingsNow()).toEqual(settingsOut);
+  });
+
+  it('applyImportResult_skipsEntryCollidingWithRunningWorkout', async () => {
+    await repo.saveWorkout(workout('run', { finishedAt: null, sets: [] }));
+    const running = (await repo.runningWorkout())!;
+    await repo.applyImportResult(result({ workouts: [workout('run', { sets: [] }), workout('other')] }));
+    expect((await repo.workoutsNow()).map(w => w.id).sort()).toEqual(['other', 'run']);
+    expect(await repo.runningWorkout()).toEqual(running);
+    // an unfinished entry in the result is never stored either
+    await repo.applyImportResult(result({ workouts: [workout('late', { finishedAt: null })] }));
+    expect((await repo.workoutsNow()).map(w => w.id)).toEqual(['run']);
+  });
+
+  it('applyImportResult_isAtomic_rollsBackOnFailure', async () => {
+    await repo.saveExercise(bench);
+    await repo.saveWorkout(workout('keep'));
+    await repo.deleteWorkout('keep');
+    await repo.saveWorkout(workout('keep2'));
+    await repo.saveSettings({ ...defaultSettings(), minSetsPerDay: 9 });
+    const before = {
+      ex: await db.exercises.toArray(), wo: await db.workouts.toArray(),
+      st: await db.settings.toArray(), tb: await db.tombstones.toArray(),
+    };
+    const bad = { ...workout('bad'), boom: () => 1 } as unknown as Workout; // not structured-cloneable
+    await expect(repo.applyImportResult(result({ workouts: [workout('ok'), bad] }))).rejects.toBeTruthy();
+    expect(await db.exercises.toArray()).toEqual(before.ex);
+    expect(await db.workouts.toArray()).toEqual(before.wo);
+    expect(await db.settings.toArray()).toEqual(before.st);
+    expect(await db.tombstones.toArray()).toEqual(before.tb);
+  });
+
+  it('applyImportResult_doesNotTouchSecretsAndMeta', async () => {
+    await repo.setSecret('token', 'abc');
+    await repo.setMeta('lastSync', 'x');
+    await repo.applyImportResult(result());
+    expect(await repo.getSecret('token')).toBe('abc');
+    expect(await repo.getMeta('lastSync')).toBe('x');
+  });
+
+  it('applyImportResult_storesUpdatedAtVerbatim', async () => {
+    const ex = { ...pull, updatedAt: '2026-01-02T03:04:05.678Z' };
+    const wo = workout('v', { updatedAt: '2026-01-03T00:00:00.000Z' });
+    const st = { ...settingsOut, updatedAt: '2026-01-04T00:00:00.000Z' };
+    await repo.applyImportResult(result({ exercises: [ex], workouts: [wo], settings: st }));
+    expect(await repo.exercisesNow()).toEqual([ex]);
+    expect(await repo.workoutsNow()).toEqual([wo]);
+    expect((await repo.settingsNow()).updatedAt).toBe('2026-01-04T00:00:00.000Z');
+  });
+
+  it('applyImportResult_rejectsWhenStoredDataChangedSinceBase', async () => {
+    await repo.saveExercise(bench);
+    const base = await repo.importSnapshot();
+    await repo.saveExercise(pull); // changed behind the base's back
+    await expect(repo.applyImportResult(result(), base)).rejects.toBeInstanceOf(ImportBaseChangedError);
+    expect((await repo.exercisesNow()).map(e => e.id).sort()).toEqual(['e1', 'e2']); // nothing written
+    await repo.applyImportResult(result(), await repo.importSnapshot()); // unchanged base passes
+    expect((await repo.exercisesNow()).map(e => e.id)).toEqual(['e2']);
+  });
+
+  it('importSnapshot_excludesRunningWorkout', async () => {
+    await repo.saveExercise({ ...bench, archived: true });
+    await repo.saveWorkout(workout('fin'));
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    await repo.saveWorkout(workout('del'));
+    await repo.deleteWorkout('del');
+    await repo.setSecret('token', 'abc');
+    const snap = await repo.importSnapshot();
+    expect(snap.formatVersion).toBe(2);
+    expect(snap.workouts.map(w => w.id)).toEqual(['fin']);
+    expect(snap.exercises.map(e => [e.id, e.archived])).toEqual([['e1', true]]);
+    expect(snap.deleted).toEqual([{ kind: 'workout', id: 'del', deletedAt: NOW_ISO }]);
+    expect(snap.settings).toEqual(await repo.settingsNow());
+    expect(JSON.stringify(snap)).not.toContain('abc');
   });
 });

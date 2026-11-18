@@ -5,6 +5,7 @@ import {
 } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
 import type { SyncData } from '../sync/merge';
+import type { ExportFile } from './exportFile';
 import type { FitnessDb, SettingsRow } from './db';
 
 const isGroup = (g: unknown): g is MuscleGroup => typeof g === 'string' && (MUSCLE_GROUPS as readonly string[]).includes(g);
@@ -70,6 +71,11 @@ const ms = (iso: string): number => {
 
 const byStart = (a: Workout, b: Workout) =>
   a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+/** Thrown by `applyImportResult` when the stored data differs from the `base` the result was computed from. */
+export class ImportBaseChangedError extends Error {
+  constructor() { super('Die Daten haben sich während des Imports geändert.'); this.name = 'ImportBaseChangedError'; }
+}
 
 export class FitnessRepository {
   constructor(
@@ -240,19 +246,60 @@ export class FitnessRepository {
 
   // --- sync support ---
 
+  /** Must run inside a transaction that covers exercises, workouts, settings and tombstones. */
+  private async readSnapshot(): Promise<SyncData> {
+    const { db } = this;
+    const [exercises, workouts, settings, deleted] = await Promise.all([
+      db.exercises.toArray(), db.workouts.toArray(), db.settings.get(1), db.tombstones.toArray(),
+    ]);
+    return {
+      exercises: exercises.map(readExercise),
+      workouts: workouts.filter(isFinished).map(readWorkout).sort(byStart),
+      settings: readSettings(settings),
+      deleted: deleted.map(t => ({ kind: t.kind, id: t.id, deletedAt: t.deletedAt })),
+    };
+  }
+
   /** One consistent read: finished workouts, exercises, settings, tombstones. Never the running workout, secrets or meta. */
   async syncSnapshot(): Promise<SyncData> {
     const { db } = this;
-    return db.transaction('r', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
-      const [exercises, workouts, settings, deleted] = await Promise.all([
-        db.exercises.toArray(), db.workouts.toArray(), db.settings.get(1), db.tombstones.toArray(),
-      ]);
-      return {
-        exercises: exercises.map(readExercise),
-        workouts: workouts.filter(isFinished).map(readWorkout).sort(byStart),
-        settings: readSettings(settings),
-        deleted: deleted.map(t => ({ kind: t.kind, id: t.id, deletedAt: t.deletedAt })),
-      };
+    return db.transaction('r', db.exercises, db.workouts, db.settings, db.tombstones, () => this.readSnapshot());
+  }
+
+  // --- import support ---
+
+  /** The current data as an export file (same single-transaction read as `syncSnapshot`; no running workout, secrets or meta). */
+  async importSnapshot(): Promise<ExportFile> {
+    return { formatVersion: 2, ...(await this.syncSnapshot()) };
+  }
+
+  /**
+   * Stores an import result in ONE rw transaction: replaces exercises, FINISHED workouts, tombstones and the settings
+   * row with `result`, verbatim (updatedAt is NOT stamped here). Running workouts are neither deleted nor overwritten;
+   * a result entry whose id collides with a stored running workout, and unfinished result entries, are skipped.
+   * Never touches secrets or meta. Any failure rolls everything back.
+   * With `base` (the snapshot `result` was computed from) the write only happens if the stored data still equals it;
+   * otherwise it throws ImportBaseChangedError and writes nothing, so data created meanwhile (other tab, sync) is never lost.
+   */
+  async applyImportResult(result: ExportFile, base?: ExportFile): Promise<void> {
+    const { db } = this;
+    await db.transaction('rw', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
+      if (base) {
+        const key = (d: SyncData) => JSON.stringify([d.exercises, d.workouts, d.settings, d.deleted]);
+        if (key(await this.readSnapshot()) !== key(base)) {
+          throw new ImportBaseChangedError();
+        }
+      }
+      const stored = await db.workouts.toArray();
+      const runningIds = new Set(stored.filter(w => !isFinished(w)).map(w => w.id));
+      await db.workouts.bulkDelete(stored.filter(isFinished).map(w => w.id));
+      await db.workouts.bulkPut(result.workouts.filter(w => isFinished(w) && !runningIds.has(w.id)));
+      await db.exercises.clear();
+      await db.exercises.bulkPut(result.exercises);
+      await db.tombstones.clear();
+      await db.tombstones.bulkPut(result.deleted);
+      await db.settings.clear();
+      await db.settings.put({ ...result.settings, id: 1 });
     });
   }
 
