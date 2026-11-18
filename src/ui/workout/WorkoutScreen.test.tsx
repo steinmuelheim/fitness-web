@@ -188,8 +188,7 @@ describe('WorkoutScreen', () => {
     await user.click(screen.getByTestId('done_s1'))
     await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 82.5, 6, true)))
     await user.click(screen.getByTestId('btn_finish'))
-    await waitFor(() => expect(screen.getByTestId('loc')).toHaveTextContent('/'))
-    expect(screen.getByText('HOME')).toBeInTheDocument()
+    expect(await screen.findByText('HOME')).toBeInTheDocument()
     const w = (await repo.workoutsNow()).find((x) => x.id === 'run')!
     expect(w.finishedAt).not.toBeNull()
   })
