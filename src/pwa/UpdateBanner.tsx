@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushAll } from '../app/flushRegistry'
 import { useRepo } from '../app/RepoContext'
 import { registerServiceWorker, type RegisterFn, type UpdateSw } from './registerSw'
 import './pwa.css'
@@ -15,6 +16,23 @@ export function UpdateBanner({ register = registerServiceWorker }: { register?: 
   const [offlineReady, setOfflineReady] = useState(false)
   const updater = useRef<UpdateSw | null>(null)
   const started = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+
+  const reload = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      await flushAll() // persist typed-but-uncommitted input and queued saves BEFORE the page reloads
+      await updater.current?.(true)
+    } catch {
+      /* a failed update leaves the banner in place for another try */
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (started.current) return
@@ -42,8 +60,8 @@ export function UpdateBanner({ register = registerServiceWorker }: { register?: 
       {needRefresh && (
         <div className="pwa-banner" data-testid="update_banner">
           <span className="pwa-text">Neue Version verfügbar – neu laden</span>
-          <button type="button" className="pwa-btn" data-testid="btn_update_reload"
-            onClick={() => { void updater.current?.(true) }}>Jetzt neu laden</button>
+          <button type="button" className="pwa-btn" data-testid="btn_update_reload" disabled={busy} aria-busy={busy}
+            onClick={() => { void reload() }}>{busy ? 'Aktualisiere …' : 'Jetzt neu laden'}</button>
         </div>
       )}
       {offlineReady && (

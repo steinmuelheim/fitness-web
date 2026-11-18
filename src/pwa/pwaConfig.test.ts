@@ -29,7 +29,9 @@ describe('pwa config', () => {
       expect(readFileSync(resolve(root, 'public', i.src))).toBeInstanceOf(Buffer) // every icon file exists
       expect(i.src.startsWith('/')).toBe(false)
     }
-    expect(pwaOptions.includeAssets).toContain('icons/apple-touch-icon.png')
+    expect(manifest.id).toBe('./')
+    expect(workbox.globPatterns).toEqual(expect.arrayContaining([expect.stringContaining('png')])) // icons incl. apple-touch-icon are precached via glob
+    expect(pwaOptions.includeAssets).toBeUndefined()
   })
 
   it('pwaConfig_registerTypePrompt_andNoRuntimeCaching', () => {

@@ -22,6 +22,7 @@ export const manifest: Partial<ManifestOptions> = {
   orientation: 'portrait',
   background_color: BACKGROUND_COLOR,
   theme_color: THEME_COLOR,
+  id: './', // stable install identity, resolved against the manifest URL
   start_url: './',
   scope: './',
   icons: [
@@ -47,7 +48,6 @@ export const workbox: Exclude<VitePWAOptions['workbox'], undefined> = {
 export const pwaOptions: Partial<VitePWAOptions> = {
   registerType: 'prompt',
   injectRegister: false,
-  includeAssets: ['icons/apple-touch-icon.png'],
   manifest,
   workbox,
   devOptions: { enabled: false },

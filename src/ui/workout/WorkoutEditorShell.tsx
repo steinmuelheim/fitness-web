@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { registerFlush } from '../../app/flushRegistry';
 import type { ExerciseKind, MuscleGroup } from '../../domain/model';
 import { AddExerciseDialog, SnackbarHost, useSnackbar } from './parts';
 import { ExerciseList } from './ExerciseList';
@@ -59,6 +60,12 @@ export function WorkoutEditorShell({ commits, state, controller, showUnknown, he
   const onPointerDown = (e: PointerEvent<HTMLElement>) => {
     if ((e.target as Element).closest?.('button, [role="button"], a, summary, label')) commits.flush();
   };
+
+  // The update reload (UpdateBanner) lives outside <main>: it flushes through the global registry instead.
+  useEffect(() => registerFlush(async () => {
+    commits.flush();
+    await controller?.idle();
+  }), [commits, controller]);
 
   const lastDelete = useRef(-Infinity);
   const onDeleteSet = (setId: string) => {

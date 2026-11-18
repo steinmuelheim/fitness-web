@@ -17,3 +17,4 @@ Workout-Tracker als PWA (React, TypeScript, Vite). Daten liegen lokal in Indexed
 - `npm run check:dist` prüft den Build auf unerwartete externe URLs.
 - Die Sync-Datei gehört in ein separates, PRIVATES Daten-Repo (nicht in dieses öffentliche Repo). Die vollständige Einrichtung folgt in der Anleitung (Task 19).
 - Icons neu erzeugen: `npm run icons`.
+- Für ein User-/Organisations-Pages-Repo (`<user>.github.io`) liegt die App unter `/`: dort im Workflow `VITE_BASE: /` setzen.

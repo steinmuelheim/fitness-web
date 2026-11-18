@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getPersistenceStatus, type PersistenceStatus } from './persistentStorage'
+import { requestPersistentStorage, type PersistenceStatus } from './persistentStorage'
 import './pwa.css'
 
 const TEXT: Record<PersistenceStatus, string> = {
@@ -8,7 +8,8 @@ const TEXT: Record<PersistenceStatus, string> = {
   unsupported: 'Persistenter Speicher: nicht unterstützt',
 }
 
-export function StorageStatus({ getStatus = () => getPersistenceStatus() }: { getStatus?: () => Promise<PersistenceStatus> }) {
+/** Default status = the memoised startup request (single source of truth): it updates when that request resolves. */
+export function StorageStatus({ getStatus = () => requestPersistentStorage() }: { getStatus?: () => Promise<PersistenceStatus> }) {
   const [status, setStatus] = useState<PersistenceStatus | null>(null)
   useEffect(() => {
     let alive = true

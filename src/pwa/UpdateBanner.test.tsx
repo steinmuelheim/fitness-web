@@ -69,8 +69,11 @@ describe('UpdateBanner', () => {
 
     const h2 = harness()
     renderBanner(repo, h2.register as never)
+    const read = vi.spyOn(repo, 'getMeta')
     act(() => h2.state.h!.onOfflineReady())
-    await act(async () => { await repo.getMeta('offlineReadyShown') })
+    await act(async () => { await Promise.all(read.mock.results.map((r) => r.value)) }) // wait for the meta read itself
+    expect(read).toHaveBeenCalled() // the stored flag was actually read
+    expect(await repo.getMeta('offlineReadyShown')).not.toBeNull()
     expect(screen.queryByText('Die App funktioniert jetzt auch offline.')).toBeNull()
   })
 

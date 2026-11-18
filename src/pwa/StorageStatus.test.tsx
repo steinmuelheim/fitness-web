@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { act, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { requestPersistentStorage } from './persistentStorage'
 import { StorageStatus } from './StorageStatus'
 
 describe('StorageStatus', () => {
@@ -22,5 +23,23 @@ describe('StorageStatus', () => {
   it('storageStatus_failingLookup_showsUnsupported', async () => {
     render(<StorageStatus getStatus={async () => { throw new Error('x') }} />)
     expect(await screen.findByText('Persistenter Speicher: nicht unterstützt')).toBeInTheDocument()
+  })
+})
+
+describe('StorageStatus startup request', () => {
+  it('storageStatus_updatesWhenStartupRequestResolves', async () => {
+    let grant: ((v: boolean) => void) | undefined
+    const fake = { persisted: async () => false, persist: () => new Promise<boolean>((r) => { grant = r }) }
+    Object.defineProperty(navigator, 'storage', { value: fake, configurable: true })
+    try {
+      const startup = requestPersistentStorage() // the single call made at app start, still pending
+      render(<StorageStatus />)
+      expect(screen.getByTestId('storage_status')).toHaveTextContent('wird geprüft')
+      await vi.waitFor(() => expect(grant).toBeDefined()) // persist() is reached after persisted() resolved
+      await act(async () => { grant!(true); await startup })
+      expect(await screen.findByText('Persistenter Speicher: aktiv')).toBeInTheDocument()
+    } finally {
+      delete (navigator as unknown as { storage?: unknown }).storage
+    }
   })
 })

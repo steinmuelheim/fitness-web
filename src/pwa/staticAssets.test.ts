@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { inflateSync, deflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { generateIcons } from '../../scripts/generate-icons.mjs'
 
@@ -36,14 +37,43 @@ describe('static assets', () => {
     }
   })
 
+  /** Parses a PNG: IHDR fields + the decompressed scanline data (independent of the zlib build that compressed it). */
+  const parse = (buf: Buffer) => {
+    const idat: Buffer[] = []
+    for (let o = 8; o < buf.length;) {
+      const len = buf.readUInt32BE(o)
+      const type = buf.subarray(o + 4, o + 8).toString('ascii')
+      if (type === 'IDAT') idat.push(buf.subarray(o + 8, o + 8 + len))
+      o += 12 + len
+    }
+    return { ihdr: buf.subarray(16, 29), raster: inflateSync(Buffer.concat(idat)) }
+  }
+
   it('icons_generationIsDeterministic', () => {
+    // in-process: same code, same zlib -> identical bytes
     const a = generateIcons() as Map<string, Buffer>
     const b = generateIcons() as Map<string, Buffer>
     expect([...a.keys()].sort()).toEqual(Object.keys(EXPECTED).sort())
-    for (const [name, bytes] of a) {
-      expect(bytes.equals(b.get(name)!)).toBe(true)
-      // the committed files are exactly what the script produces
-      expect(bytes.equals(readFileSync(resolve(root, 'public/icons', name)))).toBe(true)
+    for (const [name, bytes] of a) expect(bytes.equals(b.get(name)!)).toBe(true)
+  })
+
+  it('icons_pixelDataMatchesGenerator_independentOfCompression', () => {
+    // Compressed bytes can differ between Node/zlib builds (local vs CI); IHDR and the raster must not.
+    // The committed PNGs may be regenerated on any Node version without changing the raster.
+    for (const [name, fresh] of generateIcons() as Map<string, Buffer>) {
+      const committed = parse(readFileSync(resolve(root, 'public/icons', name)))
+      const gen = parse(fresh)
+      expect(committed.ihdr.equals(gen.ihdr)).toBe(true)
+      expect(committed.raster.equals(gen.raster)).toBe(true)
+    }
+  })
+
+  it('icons_recompressedWithOtherZlibLevel_stillMatches', () => {
+    for (const name of Object.keys(EXPECTED)) {
+      const committed = parse(readFileSync(resolve(root, 'public/icons', name)))
+      const other = deflateSync(committed.raster, { level: 1 })
+      expect(other.equals(deflateSync(committed.raster, { level: 9 }))).toBe(false) // really different bytes
+      expect(inflateSync(other).equals(committed.raster)).toBe(true)
     }
   })
 })
