@@ -1,3 +1,10 @@
+import AppRoot from './app/AppRoot'
+import { RepoProvider } from './app/RepoContext'
+
 export default function App() {
-  return <h1>Fitness</h1>
+  return (
+    <RepoProvider>
+      <AppRoot />
+    </RepoProvider>
+  )
 }

@@ -1,0 +1,61 @@
+:root {
+  --bg: #121212;
+  --surface: #1e1e1e;
+  --text: #ececec;
+  --text-muted: #a0a0a0;
+  --accent: #7cc4ff;
+  --danger: #ff6b6b;
+  --outline: #7cc4ff;
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+}
+
+.app-root {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 100%;
+  overflow-x: hidden;
+  background: var(--bg);
+  color: var(--text);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.app-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.app-notice { margin: 0; padding: 8px 16px; background: var(--surface); color: var(--danger); font-size: 0.875rem; }
+
+.placeholder-screen { display: flex; align-items: center; justify-content: center; min-height: 100%; }
+.placeholder-screen h1 { font-size: 1.5rem; text-align: center; }
+
+:focus-visible { outline: 2px solid var(--outline); outline-offset: 2px; }
+
+button, input, select, textarea, a[role='button'] {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid #333;
+  border-radius: 8px;
+}
+
+button, input, select, [role='button'], a {
+  min-height: 48px;
+  min-width: 48px;
+}

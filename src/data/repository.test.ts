@@ -297,6 +297,32 @@ describe('observe', () => {
   });
 });
 
+describe('observe errors', () => {
+  it('observe_reportsErrorsViaOnError', async () => {
+    vi.spyOn(db.exercises, 'toArray').mockRejectedValue(new Error('read failed'));
+    vi.spyOn(db.workouts, 'toArray').mockRejectedValue(new Error('read failed'));
+    vi.spyOn(db.settings, 'get').mockRejectedValue(new Error('read failed'));
+    vi.spyOn(db.tombstones, 'toArray').mockRejectedValue(new Error('read failed'));
+    const errs: unknown[] = [];
+    const u = [
+      repo.observeExercises(() => {}, e => errs.push(e)), repo.observeWorkouts(() => {}, e => errs.push(e)),
+      repo.observeSettings(() => {}, e => errs.push(e)), repo.observeTombstones(() => {}, e => errs.push(e)),
+    ];
+    await waitFor(() => errs.length === 4);
+    expect((errs[0] as Error).message).toBe('read failed');
+    u.forEach(f => f());
+    vi.restoreAllMocks();
+  });
+
+  it('observe_withoutOnError_stillSilent', async () => {
+    vi.spyOn(db.exercises, 'toArray').mockRejectedValue(new Error('x'));
+    const u = repo.observeExercises(() => {});
+    for (let i = 0; i < 10; i++) await flush();
+    u();
+    vi.restoreAllMocks();
+  });
+});
+
 describe('secrets', () => {
   it('secrets_roundTrip_andNotInWorkoutsOrReplaceAll', async () => {
     expect(await repo.getSecret('pat')).toBeNull();

@@ -81,8 +81,9 @@ export class FitnessRepository {
 
   private stamp(): string { return this.now().toISOString(); }
 
-  private watch<T>(query: () => Promise<T>, cb: (v: T) => void): () => void {
-    const sub = liveQuery(query).subscribe({ next: cb, error: () => { /* keep UI alive; next change retries */ } });
+  private watch<T>(query: () => Promise<T>, cb: (v: T) => void, onError?: (e: unknown) => void): () => void {
+    // A liveQuery subscription ends after an error; callers that pass onError can re-subscribe.
+    const sub = liveQuery(query).subscribe({ next: cb, error: e => { onError?.(e); } });
     return () => sub.unsubscribe();
   }
 
@@ -92,10 +93,10 @@ export class FitnessRepository {
   settingsNow = async (): Promise<Settings> => readSettings(await this.db.settings.get(1));
   private tombstonesNow = (): Promise<Tombstone[]> => this.db.tombstones.toArray();
 
-  observeExercises(cb: (e: Exercise[]) => void): () => void { return this.watch(this.exercisesNow, cb); }
-  observeWorkouts(cb: (w: Workout[]) => void): () => void { return this.watch(this.workoutsNow, cb); }
-  observeSettings(cb: (s: Settings) => void): () => void { return this.watch(this.settingsNow, cb); }
-  observeTombstones(cb: (t: Tombstone[]) => void): () => void { return this.watch(this.tombstonesNow, cb); }
+  observeExercises(cb: (e: Exercise[]) => void, onError?: (e: unknown) => void): () => void { return this.watch(this.exercisesNow, cb, onError); }
+  observeWorkouts(cb: (w: Workout[]) => void, onError?: (e: unknown) => void): () => void { return this.watch(this.workoutsNow, cb, onError); }
+  observeSettings(cb: (s: Settings) => void, onError?: (e: unknown) => void): () => void { return this.watch(this.settingsNow, cb, onError); }
+  observeTombstones(cb: (t: Tombstone[]) => void, onError?: (e: unknown) => void): () => void { return this.watch(this.tombstonesNow, cb, onError); }
 
   // --- writes ---
   async saveWorkout(w: Workout): Promise<void> {

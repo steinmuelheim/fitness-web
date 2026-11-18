@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest'
 import App from './App'
 
 describe('App', () => {
-  it('rendert die Überschrift "Fitness"', () => {
+  it('rendert die Startseite', async () => {
+    window.location.hash = '#/'
     render(<App />)
-    expect(screen.getByRole('heading', { name: 'Fitness' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
   })
 })

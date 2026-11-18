@@ -1,0 +1,61 @@
+import { render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FitnessDb } from '../data/db'
+import { FitnessRepository } from '../data/repository'
+import AppRoot from './AppRoot'
+import { RepoProvider } from './RepoContext'
+
+const mkRepo = () => new FitnessRepository(new FitnessDb('app-' + Math.random()))
+const renderApp = (repo: FitnessRepository) =>
+  render(<RepoProvider repository={repo}><AppRoot /></RepoProvider>)
+
+afterEach(() => { vi.restoreAllMocks() })
+
+describe('AppRoot', () => {
+  it('appRoot_seedsOnFirstStart_andNeverCrashesOnSeedError', async () => {
+    window.location.hash = '#/'
+    const repo = mkRepo()
+    const ok = vi.spyOn(repo, 'seedIfEmpty')
+    const a = renderApp(repo)
+    expect(await screen.findByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
+    expect(ok).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Startübungen konnten nicht angelegt werden')).toBeNull()
+    a.unmount()
+
+    const bad = mkRepo()
+    vi.spyOn(bad, 'seedIfEmpty').mockRejectedValue(new Error('quota'))
+    renderApp(bad)
+    expect(await screen.findByText('Startübungen konnten nicht angelegt werden')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
+  })
+
+  it('appRoot_rendersEachRoutePlaceholder', async () => {
+    const cases: [string, string][] = [
+      ['/', 'Start (folgt)'], ['/training', 'Training (folgt)'], ['/schnell', 'Schnelleintrag (folgt)'],
+      ['/schnell/abc', 'Schnelleintrag (folgt)'], ['/trainings', 'Trainings (folgt)'],
+      ['/trainings/abc', 'Training Details (folgt)'], ['/verlauf/xyz', 'Verlauf (folgt)'],
+      ['/einstellungen', 'Einstellungen (folgt)'], ['/uebungen', 'Übungen (folgt)'],
+    ]
+    for (const [path, title] of cases) {
+      window.location.hash = '#' + path
+      const r = renderApp(mkRepo())
+      expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
+      r.unmount()
+    }
+  })
+
+  it('rootAppliesSafeAreaPadding', () => {
+    window.location.hash = '#/'
+    const css = readFileSync(resolve(__dirname, '../ui/theme.css'), 'utf8')
+    const rule = /\.app-root\s*\{[^}]*\}/.exec(css)?.[0] ?? ''
+    expect(rule).toContain('env(safe-area-inset-top)')
+    expect(rule).toContain('env(safe-area-inset-right)')
+    expect(rule).toContain('env(safe-area-inset-bottom)')
+    expect(rule).toContain('env(safe-area-inset-left)')
+    expect(css).toContain('color-scheme: dark')
+    renderApp(mkRepo())
+    expect(screen.getByTestId('app-root')).toHaveClass('app-root')
+  })
+})
