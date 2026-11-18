@@ -36,7 +36,7 @@ describe('AppRoot', () => {
       ['/', 'Diese Woche'], ['/training', 'Training'], ['/schnell', 'Training als erledigt eintragen'],
       ['/schnell/abc', 'Eintrag bearbeiten'], ['/trainings', 'Trainings'],
       ['/trainings/abc', 'Training bearbeiten'],
-      ['/einstellungen', 'Einstellungen'], ['/uebungen', 'Übungen (folgt)'],
+      ['/einstellungen', 'Einstellungen'], ['/uebungen', 'Übungen'],
     ]
     for (const [path, title] of cases) {
       window.location.hash = '#' + path
