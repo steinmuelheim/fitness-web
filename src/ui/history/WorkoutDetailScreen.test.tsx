@@ -189,6 +189,7 @@ describe('WorkoutDetailScreen', () => {
   it('detail_leaving_dropsUndoneSetsAndEmptyExercises', async () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [wk('w1', '2026-11-05', [set('s1', 'bench', 80, 5), set('s2', 'bench', 80, 5, false), set('s3', 'squat', null, 0, false)])] })
+    await user.click(screen.getByTestId('done_s2')); await user.click(screen.getByTestId('done_s2')) // touched (net zero)
     await user.click(screen.getByTestId('btn_back'))
     await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/))
     const w = (await stored(repo))!
@@ -199,6 +200,7 @@ describe('WorkoutDetailScreen', () => {
   it('detail_leavingWithNoDoneSets_deletesWorkout_withTombstone', async () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [wk('w1', '2026-11-05', [set('s1', 'bench', 80, 5, false)])] })
+    await user.click(screen.getByTestId('done_s1')); await user.click(screen.getByTestId('done_s1')) // touched
     await user.click(screen.getByTestId('btn_back'))
     await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/))
     expect(await stored(repo)).toBeUndefined()
@@ -221,8 +223,11 @@ describe('WorkoutDetailScreen', () => {
   })
 
   it('detail_browserBack_runsCleanupOnce', async () => {
+    const user = userEvent.setup()
     const repo = await showReady({ workouts: [wk('w1', '2026-11-05', [set('s1', 'bench', 80, 5), set('s2', 'bench', 80, 5, false)])] })
     const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await user.click(screen.getByTestId('done_s2')); await user.click(screen.getByTestId('done_s2')) // touched
+    await idle(); write.mockClear() // count only the exit's writes
     fireEvent.click(screen.getByTestId('nav_back'))
     await screen.findByText('LIST')
     await idle()
@@ -234,10 +239,68 @@ describe('WorkoutDetailScreen', () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [wk('w1', '2026-11-05', [set('s1', 'bench', 80, 5), set('s2', 'bench', 80, 5, false)])] })
     const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await user.click(screen.getByTestId('done_s2')); await user.click(screen.getByTestId('done_s2')) // touched
+    await idle(); write.mockClear() // count only the exit's writes
     await user.click(screen.getByTestId('btn_back'))
     await screen.findByText('LIST')
     await idle()
     expect(write).toHaveBeenCalledTimes(1)
+  })
+
+  const touchAndFailNextWrite = async (repo: FitnessRepository, user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByTestId('done_s2')); await user.click(screen.getByTestId('done_s2')) // touched
+    await idle()
+    return vi.spyOn(repo, 'writeOwnWorkout').mockRejectedValueOnce(new Error('disk full'))
+  }
+  const untidyData = () => ({ workouts: [wk('w1', '2026-11-05', [set('s1', 'bench', 80, 5), set('s2', 'bench', 80, 5, false)])] })
+
+  it('detail_backAfterFailedSave_staysAndShowsBanner', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady(untidyData())
+    await touchAndFailNextWrite(repo, user)
+    await user.click(screen.getByTestId('btn_back'))
+    expect(await screen.findByTestId('save_error')).toHaveTextContent('Speichern fehlgeschlagen')
+    expect(loc()).toHaveTextContent('/trainings/w1')
+    expect(screen.getByTestId('btn_back')).toBeEnabled()
+  })
+
+  it('detail_backAfterFailedSave_doesNotPop', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady(untidyData())
+    await touchAndFailNextWrite(repo, user)
+    await user.click(screen.getByTestId('btn_back'))
+    await screen.findByTestId('save_error')
+    await idle()
+    expect(screen.queryByText('LIST')).toBeNull()
+    expect(screen.getByTestId('exercise_card_bench')).toBeInTheDocument() // edits still on screen
+    expect((await stored(repo))!.sets.map(s => s.id)).toEqual(['s1', 's2']) // nothing silently dropped or written
+  })
+
+  it('detail_backRetry_afterFailure_savesAndLeaves', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady(untidyData())
+    await touchAndFailNextWrite(repo, user)
+    await user.click(screen.getByTestId('btn_back'))
+    await screen.findByTestId('save_error')
+    await user.click(screen.getByTestId('btn_back'))
+    await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/))
+    expect((await stored(repo))!.sets.map(s => s.id)).toEqual(['s1'])
+  })
+
+  it('detail_leaveWithoutSaving_asksFirst_thenLeaves', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady(untidyData())
+    await touchAndFailNextWrite(repo, user)
+    await user.click(screen.getByTestId('btn_back'))
+    await screen.findByTestId('save_error')
+    await user.click(screen.getByTestId('btn_leave_without_saving'))
+    await user.click(screen.getByRole('button', { name: 'Abbrechen' }))
+    expect(loc()).toHaveTextContent('/trainings/w1')
+    await user.click(screen.getByTestId('btn_leave_without_saving'))
+    await user.click(screen.getByTestId('btn_confirm_leave'))
+    await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/))
+    await idle()
+    expect((await stored(repo))!.sets.map(s => s.id)).toEqual(['s1', 's2'])
   })
 
   it('detail_strictMode_noSpuriousWrite', async () => {
@@ -251,11 +314,11 @@ describe('WorkoutDetailScreen', () => {
     await idle()
     expect(write).not.toHaveBeenCalled() // the simulated unmount did not clean up
     expect(await stored(repo)).toEqual(before)
-    fireEvent.click(screen.getByTestId('nav_back')) // the real exit does
+    fireEvent.click(screen.getByTestId('nav_back')) // viewing an untidy workout never writes, not even on exit
     await screen.findByText('LIST')
     await idle()
-    await waitFor(() => expect(write).toHaveBeenCalledTimes(1))
-    expect((await stored(repo))!.sets.map(s => s.id)).toEqual(['s1'])
+    expect(write).not.toHaveBeenCalled()
+    expect(await stored(repo)).toEqual(before)
   })
 
   it('detail_deleteWorkout_confirmThenNavigatesBack_tombstone', async () => {

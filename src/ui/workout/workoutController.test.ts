@@ -1016,6 +1016,7 @@ describe('edit mode', () => {
     const write = vi.spyOn(repo, 'writeOwnWorkout');
     // normal leave, then dispose: one cleanup write
     const a = await ready({ workoutId: 'w' });
+    a.toggleDone('b'); a.toggleDone('b'); // touched (net zero): the cleanup is due
     a.leaveOnDispose = true;
     const p1 = a.leave();
     const p2 = a.leave();
@@ -1124,11 +1125,72 @@ describe('edit mode', () => {
     expect(await stored('w')).toEqual(original);
   });
 
+  const untidy = () => finished('w', '2026-11-05', [set('a', 'bench', 80, 5), set('u', 'bench', 80, 5, false)], { exerciseOrder: ['bench', 'dips'] });
+
+  it('edit_viewUntidyWorkout_leaveWritesNothing_updatedAtUnchanged', async () => {
+    await withExercises();
+    await repo.saveWorkout(untidy());
+    const original = (await stored('w'))!;
+    const spies = spyWrites();
+    repoNow = new Date('2026-11-18T10:00:00.000Z');
+    const viaLeave = await ready({ workoutId: 'w' });
+    await viaLeave.leave();
+    const viaFinish = await ready({ workoutId: 'w' });
+    await viaFinish.finish();
+    const viaDispose = await ready({ workoutId: 'w' });
+    viaDispose.leaveOnDispose = true;
+    viaDispose.dispose();
+    await viaDispose.idle();
+    for (const c of [viaLeave, viaFinish]) expect(c.getState()).toMatchObject({ status: 'closed', closedReason: 'left' });
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    expect(await stored('w')).toEqual(original);
+  });
+
+  it('edit_touchThenLeave_cleansUntidyWorkout', async () => {
+    await withExercises();
+    await repo.saveWorkout(untidy());
+    const original = (await stored('w'))!;
+    repoNow = new Date('2026-11-18T10:00:00.000Z');
+    const c = await ready({ workoutId: 'w' });
+    c.updateSet('a', { reps: 6 });
+    await c.leave();
+    const s = (await stored('w'))!;
+    expect(s.sets).toEqual([set('a', 'bench', 80, 6)]);
+    expect(s.exerciseOrder).toEqual(['bench']);
+    expect([s.date, s.startedAt, s.finishedAt]).toEqual([original.date, original.startedAt, original.finishedAt]);
+    expect(s.updatedAt).toBe('2026-11-18T10:00:00.000Z');
+  });
+
+  it('edit_viewUntidyWorkoutWithNoDoneSets_leaveDoesNotDelete', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('w', '2026-11-05', [set('u', 'bench', 80, 5, false)]));
+    const original = (await stored('w'))!;
+    const spies = spyWrites();
+    const c = await ready({ workoutId: 'w' });
+    await c.leave();
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    expect(await stored('w')).toEqual(original);
+    expect(await new Promise(r => { const off = repo.observeTombstones(t => { off(); r(t); }); })).toEqual([]);
+  });
+
+  it('edit_netZeroToggle_leaveWritesNothing', async () => {
+    await withExercises();
+    await repo.saveWorkout(cleanFinished());
+    const original = (await stored('w'))!;
+    const spies = spyWrites();
+    const c = await ready({ workoutId: 'w' });
+    c.toggleDone('a'); c.toggleDone('a');
+    await c.leave();
+    for (const s of spies) expect(s).not.toHaveBeenCalled();
+    expect(await stored('w')).toEqual(original);
+  });
+
   it('edit_leaveWithCleanupNeeded_stillWrites', async () => {
     await seedEdit(); // has an undone set
     repoNow = new Date('2026-11-18T10:00:00.000Z');
     const write = vi.spyOn(repo, 'writeOwnWorkout');
     const c = await ready({ workoutId: 'w' });
+    c.toggleDone('b'); c.toggleDone('b'); // touched
     await c.leave();
     expect(write).toHaveBeenCalledTimes(1);
     const s = (await stored('w'))!;

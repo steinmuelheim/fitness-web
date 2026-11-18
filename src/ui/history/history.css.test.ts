@@ -21,4 +21,11 @@ describe('history.css', () => {
     }
     expect(ratio(themeVar('--text-muted'), themeVar('--bg'))).toBeGreaterThanOrEqual(4.5) // empty state, detail date
   })
+
+  it('focusRing_isNotClippedByRow', () => {
+    const rule = /\.history-row-main:focus-visible,\s*\.history-delete:focus-visible\s*\{([^}]*)\}/.exec(css)
+    expect(rule, 'focus rule for both buttons').not.toBeNull()
+    expect(Number(/outline-offset:\s*(-\d+)px/.exec(rule![1])?.[1])).toBeLessThanOrEqual(-2)
+    expect(/\.history-row\s*\{[^}]*overflow:\s*hidden/.test(css)).toBe(true) // the clip is intended, so the ring must sit inside
+  })
 })

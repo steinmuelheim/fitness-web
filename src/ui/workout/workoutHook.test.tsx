@@ -69,6 +69,7 @@ describe('useWorkoutController', () => {
     const leave = vi.spyOn(WorkoutController.prototype, 'leave')
     const { repo, made } = await mount('fin', false)
     expect(leave).not.toHaveBeenCalled()
+    made[0].toggleDone('s2'); made[0].toggleDone('s2') // touched, so the cleanup is due
     window.dispatchEvent(new Event('pagehide'))
     expect(leave).toHaveBeenCalledTimes(1)
     await made[0].idle()

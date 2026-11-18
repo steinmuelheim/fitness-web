@@ -40,6 +40,7 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const path = ROUTES.workoutDetail(id);
 
   // changed/deleted elsewhere: the saveError banner explains it, then leave
@@ -54,10 +55,17 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
     commits.flush();
     busyRef.current = true;
     setBusy(true);
-    try { await controller?.leave(); } catch { /* closed elsewhere or save failed: the cleanup is retried on unmount */ }
+    let leave = true;
+    try {
+      await controller?.leave();
+    } catch {
+      // A failed save keeps the edits in memory and re-arms the controller: stay (the saveError banner explains) so
+      // that another tap retries. Only "closed elsewhere" has nothing left to save.
+      leave = controller?.getState().closedReason === 'external';
+    }
     busyRef.current = false;
     setBusy(false);
-    popIfCurrent(path);
+    if (leave) popIfCurrent(path);
   };
 
   const deleteWorkout = async () => {
@@ -80,6 +88,13 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
     }
   };
 
+  /** Explicit escape after a failed save: the unsaved changes are dropped (no cleanup on unmount). */
+  const leaveWithoutSaving = () => {
+    setConfirmDiscard(false);
+    if (controller) controller.leaveOnDispose = false;
+    popIfCurrent(path);
+  };
+
   const ready = state.status === 'ready';
   const workout = state.workout;
   const header = (
@@ -90,7 +105,7 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
         {workout && <span className="history-detail-date" data-testid="detail_date">{formatShortDate(workout.date)}</span>}
       </header>
       {state.saveError && <Banner tone="error" testId="save_error">{state.saveError}</Banner>}
-      {deleteFailed && <Banner tone="error" testId="delete_error">Löschen fehlgeschlagen. Bitte erneut versuchen.</Banner>}
+      {deleteFailed && <Banner tone="error" testId="delete_error">Löschen fehlgeschlagen. Bitte zurück zur Liste und dort erneut löschen.</Banner>}
       {initFailed && <Banner tone="error" testId="load_error">Training konnte nicht geladen werden.</Banner>}
       {state.status === 'loading' && !initFailed && <p className="workout-loading">Lädt …</p>}
       {state.status === 'notFound' && <p className="workout-loading" data-testid="not_found">Training nicht gefunden</p>}
@@ -100,8 +115,16 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
     <>
       {workout && (
         <div className="workout-actions">
+          {state.saveError && ready && (
+            <button type="button" data-testid="btn_leave_without_saving" disabled={busy} onClick={() => setConfirmDiscard(true)}>Ohne Speichern verlassen</button>
+          )}
           <button type="button" data-testid="btn_delete_workout" disabled={!ready || busy} onClick={() => setConfirmDelete(true)}>Training löschen</button>
         </div>
+      )}
+      {confirmDiscard && (
+        <ConfirmDialog title="Ohne Speichern verlassen?" message="Nicht gespeicherte Änderungen gehen verloren."
+          confirmLabel="Verlassen" confirmTestId="btn_confirm_leave"
+          onCancel={() => setConfirmDiscard(false)} onConfirm={leaveWithoutSaving} />
       )}
       {confirmDelete && (
         <ConfirmDialog title="Training löschen?" message="Das Training wird dauerhaft gelöscht."

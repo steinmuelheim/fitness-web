@@ -74,10 +74,18 @@ function emitter<T>() {
  * final write behind all pending saves; after that nothing is written any more.
  *
  * Contract for the UI (13b, Task 15):
- * 1. Exits: the UI MUST call `leave()` explicitly on every real exit of edit mode (back button, browser back,
- *    `pagehide`/unload) and `finish()`/`discard()` for live mode. `leaveOnDispose` defaults to false so a React
- *    StrictMode unmount does not clean up; a missed `leave()` leaves a finished workout with persisted undone
- *    sets / empty exercises (no data loss, but untidy). Leaving edit mode without changes writes nothing.
+ * 1. Exits: the UI MUST call `leave()` explicitly on every real exit of edit mode (back button, `pagehide`/unload)
+ *    and `finish()`/`discard()` for live mode. Edit mode may additionally opt in to `leaveOnDispose` (the detail
+ *    screen does, for browser back / route changes): dispose() then runs the same leave() cleanup once. That is
+ *    safe under React StrictMode because the simulated unmount happens while loading (nothing open yet) and a
+ *    leave without changes writes nothing. The default is false. A delete flow must dispose WITHOUT cleanup
+ *    (`leaveOnDispose = false` before `dispose()`), otherwise the cleanup would race the delete.
+ *    Edit mode writes only if THIS SESSION CHANGED SOMETHING (`touched`: every mutation after load, e.g. addSet,
+ *    deleteSet, toggleDone, updateSet with a real change, addExercise, removeExercise, undo): leave()/edit-mode
+ *    finish()/the dispose cleanup then drops undone sets and exercises without done sets, and deletes the workout
+ *    (with tombstone) when no done set remains. Merely viewing never writes and never deletes, even if the stored
+ *    copy is untidy (no updatedAt churn that could win a last-write-wins sync). A net-zero touch is still skipped
+ *    by the signature check.
  * 2. Lifetime: a disposed controller is dead for good; a remount must create a NEW controller (two live
  *    controllers are safe: `runningOrCreate` returns the same running workout).
  * 3. Raw input: for DONE sets the controller ignores invalid values (empty weight, 0 reps), so the UI must keep its
@@ -128,6 +136,8 @@ export class WorkoutController {
   /** Content of the stored copy as far as this controller knows (loaded or last written by it). */
   private storedSignature: string | null = null;
   private seenOwn = false;
+  /** Edit mode: this session changed the workout (see class doc, rule 1). */
+  private touched = false;
 
   private unsubs: (() => void)[] = [];
   private listeners = new Set<() => void>();
@@ -360,6 +370,7 @@ export class WorkoutController {
 
   private change(next: Workout): void {
     this.workout = next;
+    this.touched = true;
     this.version++;
     this.scheduleSave();
     this.emit();
@@ -598,8 +609,12 @@ export class WorkoutController {
     const w = this.open();
     if (!w) return Promise.reject(new Error(this.status === 'closed' && this.closedReason === 'external' ? EXTERNAL_ERROR : NOT_OPEN));
 
+    // edit mode, nothing changed in this session: neither clean up nor delete, just close
+    const viewOnly = kind === 'leave' && this.mode === 'edit' && !this.touched;
     let next: Workout | null = null;
-    if (kind !== 'discard') {
+    if (viewOnly) {
+      next = w;
+    } else if (kind !== 'discard') {
       const done = w.sets.filter(s => s.done);
       const keep = new Set(done.map(s => s.exerciseId));
       if (done.length > 0) {
@@ -616,7 +631,7 @@ export class WorkoutController {
       if (this.externallyClosed) throw new Error(EXTERNAL_ERROR);
       // edit mode with nothing changed and nothing to clean up: no write, so updatedAt stays and a stale copy
       // on this device cannot win a last-write-wins sync against a newer edit made elsewhere
-      const unchanged = kind === 'leave' && next !== null && signature(next) === this.storedSignature;
+      const unchanged = viewOnly || (kind === 'leave' && next !== null && signature(next) === this.storedSignature);
       let r: 'written' | 'missing' | 'mismatch' = 'written';
       if (!unchanged) {
         try {
