@@ -370,10 +370,12 @@ describe('ExerciseManagerScreen', () => {
     await user.clear(field); await user.type(field, 'Flachbank')
     await other.saveWorkout(workout('late', 'bench', false))
     await user.click(screen.getByTestId('btn_exercise_save'))
-    expect(await screen.findByTestId('kind_locked_reason')).toHaveTextContent('Art nicht änderbar: es gibt bereits Sätze')
+    // The notice alone is not a signal that the save was refused: the live query may lock the form (and show the same
+    // text) as soon as the other handle's set arrives. The kind reset is applied only together with the refusal.
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Gewicht + Wdh.' })).toBeChecked())
+    expect(screen.getByTestId('kind_locked_reason')).toHaveTextContent('Art nicht änderbar: es gibt bereits Sätze')
     expect(screen.getByTestId('exercise_name_field')).toBeInTheDocument() // form stays open
     expect(await stored(repo, 'bench')).toMatchObject({ name: 'Bankdrücken', kind: 'WEIGHT_REPS' }) // whole save refused
-    expect(screen.getByRole('radio', { name: 'Gewicht + Wdh.' })).toBeChecked() // kind reset
     await user.click(screen.getByTestId('btn_exercise_save')) // resubmit keeps the rename
     await waitFor(async () => expect(await stored(repo, 'bench')).toMatchObject({ name: 'Flachbank', kind: 'WEIGHT_REPS' }))
   })
