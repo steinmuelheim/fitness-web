@@ -22,16 +22,21 @@ export function validateSyncConfig(input: { repo: string; path: string; branch: 
   const token = input.token.trim();
 
   if (!REPO_RE.test(repo) || repo.split('/').some(s => s === '.' || s === '..')) errors.repo = 'Format: besitzer/name';
+  else if (repo.split('/').some(s => s.toLowerCase().endsWith('.git'))) errors.repo = 'Ohne .git angeben';
 
   if (path === '') errors.path = 'Bitte einen Dateipfad angeben.';
   else if (path.startsWith('/')) errors.path = 'Der Pfad darf nicht mit / beginnen.';
-  else if (path.split('/').includes('..')) errors.path = 'Der Pfad darf kein „..“ enthalten.';
+  else if (path.endsWith('/')) errors.path = 'Der Pfad darf nicht mit / enden.';
+  else if (path.split('/').some(seg => seg === '')) errors.path = 'Der Pfad darf keine leeren Abschnitte enthalten.';
+  else if (path.split('/').some(seg => seg === '.' || seg === '..')) errors.path = 'Der Pfad darf kein „.“ oder „..“ als Abschnitt enthalten.';
   else if (path.includes('\\')) errors.path = 'Der Pfad darf keinen Backslash enthalten.';
   else if (CONTROL_RE.test(path)) errors.path = 'Der Pfad enthält ungültige Zeichen.';
   else if (path.length > MAX_PATH) errors.path = `Der Pfad ist zu lang (höchstens ${MAX_PATH} Zeichen).`;
 
   if (branch === '') errors.branch = 'Bitte einen Branch angeben.';
   else if (WS_RE.test(branch) || CONTROL_RE.test(branch)) errors.branch = 'Der Branch enthält ungültige Zeichen.';
+  else if (branch === '.' || branch === '..' || branch.includes('..') || /[~^:?*[\\]/.test(branch) || branch.endsWith('/')
+    || branch.endsWith('.') || branch.endsWith('.lock') || branch.includes('@{') || branch.startsWith('-')) errors.branch = 'Der Branch-Name ist ungültig.';
   else if (branch.length > MAX_BRANCH) errors.branch = `Der Branch-Name ist zu lang (höchstens ${MAX_BRANCH} Zeichen).`;
 
   if (token === '') errors.token = 'Bitte einen Token angeben.';

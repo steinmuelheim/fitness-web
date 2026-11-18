@@ -4,7 +4,7 @@ import type { FitnessRepository } from '../../data/repository';
 import { validateSyncConfig, type SyncConfig } from '../../sync/config';
 import {
   AuthError, ConfigError, ConflictError, createGitHubGateway, NetworkError, NotFoundError,
-  RateLimitError, ResponseError, type GitHubGateway,
+  RateLimitError, ResponseError, ServerError, SyncTimeoutError, type GitHubGateway,
 } from '../../sync/github';
 import { LAST_SYNC_AT, runSync, SyncDataError } from '../../sync/syncService';
 
@@ -29,16 +29,54 @@ export function formatLocal(iso: string): string {
   return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** Fixed German text per error class. Unknown errors never leak their own text (it might contain URLs). */
-export function describeSyncError(e: unknown): string {
+const DETAIL_PATTERNS = [
+  /^Keine gültige JSON-Datei$/, /^Ungültige Exportdatei: Objekt erwartet$/, /^Keine formatVersion in der Datei$/,
+  /^Nicht unterstützte formatVersion \d+ \(erwartet 1 oder 2\)$/,
+  /^[\w.[\]]{1,80}: (Objekt erwartet|Liste erwartet|Text erwartet|nicht leere id erwartet|true\/false erwartet|ganze Zahl >= 0 erwartet|Zahl >= 0 oder null erwartet|Text oder null erwartet)$/,
+  /^[\w.[\]]{1,80}: (ungültiger Zeitpunkt|ungültiges Datum|unbekannte Muskelgruppe|unbekannte Art)$/,
+  /^Training .{1,80}: doppelte Satz-IDs$/,
+];
+const FALLBACK_DETAIL = 'Der Inhalt entspricht nicht dem erwarteten Format';
+
+/** Only known parser phrases pass; values quoted from the file (in parentheses) and anything else are dropped. */
+function sanitiseDetail(raw: string): string {
+  const d = raw.replace(/\s*\([^)]*\)(?=$)/, (m) => (/^\s*\(erwartet 1 oder 2\)$/.test(m) ? m : '')).replace(/\.+$/, '');
+  const hit = DETAIL_PATTERNS.find(r => r.test(d));
+  if (!hit) return FALLBACK_DETAIL;
+  if (/^Training /.test(d)) return 'doppelte Satz-IDs in einem Training';
+  return d;
+}
+
+/**
+ * Fixed German text per error class, defined here. The error's own message is NEVER used (it could contain
+ * a token or URL); only structured properties (reason, scope) and sanitised parser phrases are read.
+ */
+export function describeSyncError(e: unknown, ctx: { branch?: string } = {}): string {
+  if (e instanceof SyncTimeoutError) return 'Zeitüberschreitung bei GitHub. Bitte erneut versuchen.';
   if (e instanceof NetworkError) return 'Keine Verbindung zu GitHub. Bist du offline?';
+  if (e instanceof ServerError) return `GitHub ist gerade nicht erreichbar (Fehler ${Number.isInteger(e.status) ? e.status : ''}). Bitte später erneut versuchen.`;
   if (e instanceof SyncDataError) {
-    const m = e.message.replace(/^Die Sync-Datei auf GitHub ist ungültig:\s*/, '');
-    if (m !== e.message) return `Die Datei im GitHub-Repository ist ungültig: ${m.replace(/\.+$/, '')}. Es wurde nichts verändert.`;
-    return `${m.replace(/\.+$/, '')}.`;
+    if (e.message.startsWith('Die zusammengeführten Daten')) return 'Die zusammengeführten Daten sind ungültig. Es wurde nichts verändert.';
+    const prefix = 'Die Sync-Datei auf GitHub ist ungültig:';
+    const detail = e.message.startsWith(prefix) ? sanitiseDetail(e.message.slice(prefix.length).trim()) : FALLBACK_DETAIL;
+    return `Die Datei im GitHub-Repository ist ungültig: ${detail}. Es wurde nichts verändert.`;
   }
-  if (e instanceof AuthError || e instanceof NotFoundError || e instanceof ConflictError || e instanceof RateLimitError
-    || e instanceof ResponseError || e instanceof ConfigError) return e.message;
+  if (e instanceof AuthError) {
+    if (e.reason === 'forbidden') return 'Keine Berechtigung oder Limit erreicht';
+    if (e.reason === 'readonly') return 'Keine Schreibrechte';
+    return 'Token ungültig oder abgelaufen';
+  }
+  if (e instanceof NotFoundError) {
+    if (e.scope === 'repo') return 'Repository nicht gefunden oder Token hat keinen Zugriff';
+    if (e.scope === 'branch') return ctx.branch ? `Branch „${ctx.branch}“ nicht gefunden` : 'Branch nicht gefunden';
+    return 'Repository, Branch oder Datei nicht gefunden';
+  }
+  if (e instanceof ConflictError) {
+    return 'Die Datei wurde zwischenzeitlich geändert oder GitHub hat die Änderung abgelehnt (z. B. geschützter Branch). Bitte erneut synchronisieren.';
+  }
+  if (e instanceof RateLimitError) return 'GitHub-Limit erreicht. Bitte später erneut versuchen.';
+  if (e instanceof ResponseError) return 'Antwort von GitHub ist ungültig.';
+  if (e instanceof ConfigError) return 'Die Konfiguration für den Abgleich ist ungültig.';
   return GENERIC_FAILURE;
 }
 
@@ -160,7 +198,7 @@ export function useSync({ gatewayFactory = createGitHubGateway, externalBusy = f
 
   /** Never lets a message through that contains the stored token. */
   const safeText = async (e: unknown): Promise<string> => {
-    const text = describeSyncError(e);
+    const text = describeSyncError(e, { branch: saved?.config.branch });
     try {
       const token = await repo.getSecret(TOKEN_KEY);
       if (token && text.includes(token)) return GENERIC_FAILURE;

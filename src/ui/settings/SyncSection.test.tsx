@@ -10,14 +10,14 @@ import { FitnessDb } from '../../data/db'
 import { FitnessRepository } from '../../data/repository'
 import { defaultSettings, type Exercise, type Workout } from '../../domain/model'
 import {
-  AuthError, ConfigError, ConflictError, NetworkError, NotFoundError, RateLimitError, ResponseError,
-  type GitHubGateway,
+  AuthError, ConfigError, ConflictError, createGitHubGateway, NetworkError, NotFoundError, RateLimitError, ResponseError,
+  ServerError, SyncTimeoutError, type GitHubGateway,
 } from '../../sync/github'
 import { SyncDataError } from '../../sync/syncService'
 import { DataSection } from './DataSection'
 import SettingsScreen from './SettingsScreen'
 import { SyncSection } from './SyncSection'
-import { CONFIG_KEY, formatLocal, TOKEN_KEY, type GatewayFactory } from './useSync'
+import { CONFIG_KEY, describeSyncError, formatLocal, TOKEN_KEY, type GatewayFactory } from './useSync'
 
 const TOKEN = 'ghp_SECRET_TOKEN_123'
 const T = '2026-11-10T17:00:00.000Z'
@@ -172,7 +172,11 @@ describe('config', () => {
 describe('connection test', () => {
   const cases: [string, Error, string][] = [
     ['AuthError', new AuthError('Token ungültig oder abgelaufen'), 'Token ungültig oder abgelaufen'],
-    ['NotFoundError', new NotFoundError('Repository nicht gefunden oder Token hat keinen Zugriff'), 'Repository nicht gefunden oder Token hat keinen Zugriff'],
+    ['AuthError403', new AuthError('x', 'forbidden'), 'Keine Berechtigung oder Limit erreicht'],
+    ['NotFoundError', new NotFoundError('x', 'repo'), 'Repository nicht gefunden oder Token hat keinen Zugriff'],
+    ['NotFoundBranch', new NotFoundError('x', 'branch'), 'Branch „main“ nicht gefunden'],
+    ['SyncTimeoutError', new SyncTimeoutError(), 'Zeitüberschreitung bei GitHub. Bitte erneut versuchen.'],
+    ['ServerError', new ServerError(503), 'GitHub ist gerade nicht erreichbar (Fehler 503). Bitte später erneut versuchen.'],
     ['ConflictError', new ConflictError(), 'zwischenzeitlich geändert'],
     ['RateLimitError', new RateLimitError(), 'GitHub-Limit erreicht. Bitte später erneut versuchen.'],
     ['NetworkError', new NetworkError(), 'Keine Verbindung zu GitHub. Bist du offline?'],
@@ -336,28 +340,102 @@ describe('token safety', () => {
     expect(holders[0].type).toBe('password')
   })
 
-  it('errorMessages_neverContainToken_inDom', async () => {
-    const leaks: Error[] = [
-      new AuthError(`Bad credentials ${TOKEN}`), new NotFoundError(`nf ${TOKEN}`), new ConflictError(`c ${TOKEN}`),
-      new NetworkError(`n ${TOKEN}`), new ResponseError(`r ${TOKEN}`), new RateLimitError(`l ${TOKEN}`),
-      new ConfigError(`cfg ${TOKEN}`), new SyncDataError(`Die Sync-Datei auf GitHub ist ungültig: ${TOKEN}`),
-      new Error(`https://api.github.com/?access_token=${TOKEN}`),
+  it('describeSyncError_returnsFixedTextPerClass_withoutUsingMessages', () => {
+    const all: Error[] = [
+      new AuthError(`m ${TOKEN}`), new AuthError(`m ${TOKEN}`, 'forbidden'), new AuthError(`m ${TOKEN}`, 'readonly'),
+      new NotFoundError(`m ${TOKEN}`), new NotFoundError(`m ${TOKEN}`, 'repo'), new NotFoundError(`m ${TOKEN}`, 'branch'),
+      new ConflictError(`m ${TOKEN}`), new NetworkError(`m ${TOKEN}`), new SyncTimeoutError(`m ${TOKEN}`), new ServerError(502),
+      new RateLimitError(`m ${TOKEN}`), new ResponseError(`m ${TOKEN}`), new ConfigError(`m ${TOKEN}`),
+      new SyncDataError(`Die Sync-Datei auf GitHub ist ungültig: ${TOKEN}`),
+      new SyncDataError(`Die Sync-Datei auf GitHub ist ungültig: workouts[0].date: ungültiges Datum (${TOKEN})`),
+      new SyncDataError(`Die zusammengeführten Daten ${TOKEN}`), new SyncDataError(TOKEN),
+      new Error(`https://x/?t=${TOKEN}`),
     ]
-    for (const error of leaks) {
-      const repo = newRepo()
-      await preconfigure(repo)
-      const gw = { ...memGateway(), getFile: vi.fn(async () => { throw error }), test: vi.fn(async () => { throw error }) }
-      const { unmount } = await show(repo, factoryFor(gw))
-      const user = userEvent.setup()
-      await user.click(btn('btn_sync'))
-      await screen.findByTestId('sync_error')
-      expectTokenOnlyInPasswordField()
-      await user.click(btn('btn_sync_test'))
-      await waitFor(() => expect(screen.getByTestId('sync_error')).toBeInTheDocument())
+    for (const e of all) expect(describeSyncError(e, { branch: 'main' }), e.name).not.toContain(TOKEN)
+    expect(describeSyncError(new SyncDataError(`Die Sync-Datei auf GitHub ist ungültig: workouts[0].date: ungültiges Datum (${TOKEN})`)))
+      .toBe('Die Datei im GitHub-Repository ist ungültig: workouts[0].date: ungültiges Datum. Es wurde nichts verändert.')
+    expect(describeSyncError(new Error('x'))).toBe('Abgleich fehlgeschlagen.')
+  })
+
+  it('errorMessages_neverContainToken_realGateway_domAndConsole', async () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug', 'trace'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}))
+    type Spec = number | 'offline' | 'badutf8' | 'nonobject' | 'hang' | 'ok' | 'tokenfile'
+    let sc: { repo: Spec; branch: Spec; get: Spec; put: Spec } = { repo: 'ok', branch: 'ok', get: 'ok', put: 'ok' }
+    const reply = (spec: Spec, init: RequestInit | undefined, okBody: unknown): Promise<Response> => {
+      if (spec === 'offline') throw new TypeError(`Failed to fetch (Authorization: Bearer ${TOKEN})`)
+      if (spec === 'hang') return new Promise((_r, rej) => init?.signal?.addEventListener('abort', () => rej(new Error(`aborted ${TOKEN}`))))
+      if (spec === 'nonobject') return Promise.resolve(new Response(JSON.stringify([TOKEN]), { status: 200 }))
+      if (spec === 'tokenfile') { // valid JSON whose parse error quotes the token
+        const file = JSON.stringify({ formatVersion: 2, exercises: [{ id: 'e1', name: 'x', group: TOKEN, kind: 'WEIGHT_REPS', archived: false, updatedAt: T }], workouts: [], deleted: [] })
+        return Promise.resolve(new Response(JSON.stringify({ sha: 's', encoding: 'base64', size: file.length, content: btoa(file) }), { status: 200 }))
+      }
+      if (spec === 'badutf8') {
+        const bytes = [...new TextEncoder().encode(TOKEN), 0xff, 0xfe]
+        return Promise.resolve(new Response(JSON.stringify({ sha: 's', encoding: 'base64', size: 3, content: btoa(String.fromCharCode(...bytes)) }), { status: 200 }))
+      }
+      if (spec === 'ok') return Promise.resolve(new Response(JSON.stringify(okBody), { status: okBody === null ? 404 : 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ message: `Bad credentials ${TOKEN}`, token: TOKEN }), { status: spec }))
+    }
+    const fetchFn = ((url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url)
+      if (u.includes('/branches/')) return reply(sc.branch, init, { name: 'main' })
+      if (u.includes('/contents/')) {
+        return init?.method === 'PUT' ? reply(sc.put, init, { content: { sha: 'n' } }) : reply(sc.get, init, null)
+      }
+      return reply(sc.repo, init, { permissions: { push: true } })
+    }) as typeof fetch
+    const repo = newRepo()
+    await show(repo, (cfg, token) => createGitHubGateway(cfg, token, fetchFn, { timeoutMs: 30 }))
+    const user = userEvent.setup()
+    await fillAll(user)
+    await user.click(btn('btn_sync_save'))
+    await waitFor(() => expect(screen.getByTestId('sync_token_status')).toBeInTheDocument())
+    expect((screen.getByTestId('sync_token') as HTMLInputElement).value).toBe('')
+
+    const testScenarios: Partial<typeof sc>[] = [
+      ...([401, 403, 404, 429, 500, 'offline', 'nonobject', 'hang'] as Spec[]).map(repoSpec => ({ repo: repoSpec })),
+      { branch: 404 }, { branch: 401 }, { branch: 'offline' }, { branch: 'hang' },
+    ]
+    const syncScenarios: Partial<typeof sc>[] = [
+      ...([401, 403, 429, 500, 'offline', 'badutf8', 'tokenfile', 'nonobject', 'hang'] as Spec[]).map(get => ({ get })),
+      ...([404, 403, 422, 500, 'offline', 'nonobject', 'hang'] as Spec[]).map(put => ({ get: 404 as Spec, put })),
+      { get: 404, put: 409 },
+    ]
+    const run = async (id: 'btn_sync_test' | 'btn_sync', over: Partial<typeof sc>) => {
+      sc = { repo: 'ok', branch: 'ok', get: 'ok', put: 'ok', ...over }
+      await user.click(btn(id))
+      await screen.findByTestId('sync_error', undefined, { timeout: 5000 })
+      await waitFor(() => expect(btn(id)).not.toBeDisabled(), { timeout: 5000 })
       expectTokenOnlyInPasswordField()
       expect(document.body.innerHTML).not.toContain(TOKEN)
-      unmount()
+      for (const sp of spies) expect(JSON.stringify(sp.mock.calls)).not.toContain(TOKEN)
     }
+    for (const o of testScenarios) await run('btn_sync_test', o)
+    for (const o of syncScenarios) await run('btn_sync', o)
+    expect(screen.getByTestId('sync_error').textContent).toBeTruthy()
+  }, 60_000)
+
+  it('ui_timeoutMessage_andButtonsReenabled', async () => {
+    const repo = newRepo()
+    await preconfigure(repo)
+    const hang = (_u: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_r, rej) => init?.signal?.addEventListener('abort', () => rej(new Error('x'))))
+    await show(repo, (cfg, token) => createGitHubGateway(cfg, token, hang as typeof fetch, { timeoutMs: 20 }))
+    await userEvent.setup().click(btn('btn_sync'))
+    expect((await screen.findByTestId('sync_error')).textContent).toBe('Zeitüberschreitung bei GitHub. Bitte erneut versuchen.')
+    for (const id of ['btn_sync', 'btn_sync_test', 'btn_sync_save', 'btn_clear_token']) expect(btn(id)).not.toBeDisabled()
+    expect(btn('btn_sync')).toHaveTextContent('Synchronisieren')
+  })
+
+  it('tokenField_hasPasswordManagerIgnoreAttributes', async () => {
+    await show(newRepo())
+    const t = screen.getByTestId('sync_token')
+    expect(t).toHaveAttribute('data-1p-ignore')
+    expect(t).toHaveAttribute('data-lpignore', 'true')
+    expect(t).toHaveAttribute('data-bwignore')
+    expect(t).toHaveAttribute('autocomplete', 'off')
+    expect(t.getAttribute('name') ?? '').not.toMatch(/pass/i)
+    expect(t.closest('form')).toBeNull()
+    expect(document.querySelector('form')).toBeNull()
   })
 
   it('syncDataError_showsDetailAndNothingChanged', async () => {

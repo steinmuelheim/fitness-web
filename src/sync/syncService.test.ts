@@ -5,7 +5,7 @@ import { FitnessDb } from '../data/db';
 import { FitnessRepository } from '../data/repository';
 import { parseExport, toJson, type ExportFile } from '../data/exportFile';
 import type { SyncData } from './merge';
-import { AuthError, ConflictError, NetworkError, RateLimitError, ResponseError, createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type GitHubGateway } from './github';
+import { AuthError, ConflictError, NetworkError, RateLimitError, ResponseError, SyncTimeoutError, createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type GitHubGateway } from './github';
 import { runSync, SyncDataError } from './syncService';
 
 // ---------- helpers ----------
@@ -607,6 +607,24 @@ describe('runSync', () => {
     bad.file = { content: 'not json', sha: 'x' };
     expect(await caught(runSync(A.repo, bad, 'A', A.clock.now, { sleep }))).toBeInstanceOf(SyncDataError);
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('putTimeout_leavesLocalStateConsistent', async () => {
+    const gw = new FakeGateway();
+    gw.seed({ workouts: [wo('w-remote')] });
+    const A = device('A', T(1));
+    await A.repo.saveWorkout(wo('w1'));
+    const realPut = gw.putFile.bind(gw);
+    let fail = true;
+    gw.putFile = async (c, sha, m) => { if (fail) { fail = false; throw new SyncTimeoutError(); } return realPut(c, sha, m); };
+    const e = await caught(A.sync(gw));
+    expect(e).toBeInstanceOf(SyncTimeoutError);
+    expect(ids(await A.repo.workoutsNow())).toEqual(['w-remote', 'w1']); // local apply already happened
+    expect(await A.repo.getMeta('lastSyncAt')).toBeNull();
+    const r = await A.sync(gw);
+    expect(r.uploadedWorkouts).toBe(1);
+    expect(ids(gw.data().workouts)).toEqual(['w-remote', 'w1']);
+    expect(await A.repo.getMeta('lastSyncAt')).not.toBeNull();
   });
 
   it('networkOffline_reportsNetworkError', async () => {

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  AuthError, ConfigError, ConflictError, NetworkError, NotFoundError, RateLimitError, ResponseError,
+  AuthError, ConfigError, ServerError, SyncTimeoutError, ConflictError, NetworkError, NotFoundError, RateLimitError, ResponseError,
   createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type SyncConfig,
 } from './github';
 
@@ -156,10 +156,10 @@ describe('errors', () => {
 
   it('otherStatus_genericError', async () => {
     for (const [s, run] of [
-      [500, (g: ReturnType<typeof createGitHubGateway>) => g.getFile()],
-      [502, (g: ReturnType<typeof createGitHubGateway>) => g.putFile('x', null, 'm')],
+      [418, (g: ReturnType<typeof createGitHubGateway>) => g.getFile()],
+      [400, (g: ReturnType<typeof createGitHubGateway>) => g.putFile('x', null, 'm')],
       [409, (g: ReturnType<typeof createGitHubGateway>) => g.getFile()],
-      [500, (g: ReturnType<typeof createGitHubGateway>) => g.test()],
+      [418, (g: ReturnType<typeof createGitHubGateway>) => g.test()],
     ] as const) {
       const e = await caught(run(createGitHubGateway(cfg, TOKEN, fakeFetch([status(s)]).fn)));
       expect(e).toBeInstanceOf(Error);
@@ -346,6 +346,122 @@ describe('hardening', () => {
   });
 });
 
+describe('hardening 2', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const hang = (honourAbort = true) => ((_u: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_res, rej) => {
+    if (honourAbort) init?.signal?.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')));
+  })) as typeof fetch;
+  const hangingBody = () => {
+    const calls: number[] = [];
+    const fn = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(1);
+      return {
+        ok: true, status: 200,
+        json: () => new Promise((_r, rej) => init?.signal?.addEventListener('abort', () => rej(new DOMException('a', 'AbortError')))),
+        arrayBuffer: () => new Promise(() => {}),
+      } as unknown as Response;
+    }) as typeof fetch;
+    return fn;
+  };
+
+  it('request_hangingFetch_timesOut_syncTimeoutError', async () => {
+    vi.useFakeTimers();
+    for (const honour of [true, false]) {
+      const p = caught(createGitHubGateway(cfg, TOKEN, hang(honour)).getFile());
+      await vi.advanceTimersByTimeAsync(30_000);
+      const e = await p;
+      expect(e).toBeInstanceOf(SyncTimeoutError);
+      expect(e).toBeInstanceOf(NetworkError);
+      expect((e as Error).message).toBe('Zeitüberschreitung bei GitHub. Bitte erneut versuchen.');
+    }
+  });
+
+  it('request_hangingBodyRead_timesOut', async () => {
+    vi.useFakeTimers();
+    const p = caught(createGitHubGateway(cfg, TOKEN, hangingBody()).getFile());
+    await vi.advanceTimersByTimeAsync(29_999);
+    let settled = false; void p.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toBeInstanceOf(SyncTimeoutError);
+    const p2 = caught(createGitHubGateway(cfg, TOKEN, hangingBody()).test());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await p2).toBeInstanceOf(SyncTimeoutError);
+  });
+
+  it('timeout_clearedAfterSuccess_noTimerLeak', async () => {
+    vi.useFakeTimers();
+    const ok = fakeFetch([
+      json(200, { sha: 'a', encoding: 'base64', size: 1, content: encodeBase64Utf8('x') }),
+      json(200, { content: { sha: 'b' } }), json(200, { permissions: { push: true } }), json(200, {}),
+      json(200, { sha: 'big', encoding: 'none', size: 9, content: '' }), new Response('raw', { status: 200 }),
+    ]);
+    const gw = createGitHubGateway(cfg, TOKEN, ok.fn);
+    await gw.getFile(); await gw.putFile('x', 'a', 'm'); await gw.test(); await gw.getFile();
+    expect(vi.getTimerCount()).toBe(0);
+    for (const r of [status(401), status(500), new TypeError('x')]) {
+      await caught(createGitHubGateway(cfg, TOKEN, fakeFetch([r]).fn).getFile().catch((e) => { throw e; }));
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    const p = caught(createGitHubGateway(cfg, TOKEN, hang()).getFile());
+    await vi.advanceTimersByTimeAsync(30_000);
+    await p;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('timeout_isInjectable', async () => {
+    vi.useFakeTimers();
+    const p = caught(createGitHubGateway(cfg, TOKEN, hang(), { timeoutMs: 50 }).putFile('x', null, 'm'));
+    await vi.advanceTimersByTimeAsync(49);
+    let settled = false; void p.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toBeInstanceOf(SyncTimeoutError);
+  });
+
+  it('requestsOmitCredentialsAndReferrer', async () => {
+    const inits: RequestInit[] = [];
+    const fn = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init!);
+      return json(200, { sha: 'a', encoding: 'base64', size: 1, content: encodeBase64Utf8('x'), permissions: { push: true }, content2: 1 });
+    }) as typeof fetch;
+    const gw = createGitHubGateway(cfg, TOKEN, fn);
+    await gw.getFile(); await gw.test();
+    await caught(gw.putFile('x', 'a', 'm'));
+    expect(inits).toHaveLength(4);
+    for (const i of inits) {
+      expect(i.credentials).toBe('omit');
+      expect(i.referrerPolicy).toBe('no-referrer');
+      expect(i.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it('gatewayUsesTrimmedConfig', async () => {
+    const { fn, calls } = fakeFetch([status(404), json(200, {}), json(200, {})]);
+    const gw = createGitHubGateway({ repo: ' a/b ', path: ' f.json ', branch: ' main ' }, TOKEN, fn);
+    await gw.getFile(); await gw.test();
+    expect(calls[0].url).toBe('https://api.github.com/repos/a/b/contents/f.json?ref=main');
+    expect(calls[1].url).toBe('https://api.github.com/repos/a/b');
+    expect(calls[2].url).toBe('https://api.github.com/repos/a/b/branches/main');
+  });
+
+  it('status5xx_serverError', async () => {
+    for (const s of [500, 502, 503]) {
+      for (const run of [
+        (g: ReturnType<typeof createGitHubGateway>) => g.getFile(),
+        (g: ReturnType<typeof createGitHubGateway>) => g.putFile('x', null, 'm'),
+        (g: ReturnType<typeof createGitHubGateway>) => g.test(),
+      ]) {
+        const e = await caught(run(createGitHubGateway(cfg, TOKEN, fakeFetch([status(s)]).fn)));
+        expect(e).toBeInstanceOf(ServerError);
+        expect((e as Error).message).toBe(`GitHub ist gerade nicht erreichbar (Fehler ${s}). Bitte später erneut versuchen.`);
+      }
+    }
+  });
+});
+
 describe('url and headers', () => {
   it('urlAndHeaders_areExact', async () => {
     const c: SyncConfig = { repo: 'mat-thias/fit.ness', path: 'daten/fitness data?.json', branch: 'feature/sync#1' };
@@ -374,7 +490,7 @@ describe('url and headers', () => {
     }
     // Leading/trailing slashes in path are not doubled.
     const f2 = fakeFetch([status(404)]);
-    await createGitHubGateway({ ...cfg, path: 'a//b.json/' }, TOKEN, f2.fn).getFile();
+    await createGitHubGateway({ ...cfg, path: 'a/b.json' }, TOKEN, f2.fn).getFile();
     expect(f2.calls[0].url).toBe('https://api.github.com/repos/matthias/fitness-data/contents/a/b.json?ref=main');
   });
 });

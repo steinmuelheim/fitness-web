@@ -47,7 +47,7 @@ export function SyncSection({ gatewayFactory, externalBusy, onBusyChange }: Sync
         <p>Deine Trainingsdaten liegen dann in deinem privaten GitHub-Repository. Der Token bleibt nur auf diesem Gerät gespeichert.</p>
       </details>
 
-      <form className="sync-form" noValidate onSubmit={e => { e.preventDefault(); void s.save(); }}>
+      <div className="sync-form">
         {field('repo', 'sync_repo', 'Repository', { placeholder: 'besitzer/name', inputMode: 'url' })}
         {field('path', 'sync_path', 'Pfad')}
         {field('branch', 'sync_branch', 'Branch')}
@@ -56,7 +56,7 @@ export function SyncSection({ gatewayFactory, externalBusy, onBusyChange }: Sync
           <label>
             <span className="sync-label">Token</span>
             <input
-              type="password" data-testid="sync_token" value={s.form.token} onChange={e => s.set('token', e.target.value)}
+              type="password" name="gh_access_token" data-testid="sync_token" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" value={s.form.token} onChange={e => s.set('token', e.target.value)}
               autoComplete="off" autoCapitalize="off" spellCheck={false} disabled={!s.loaded}
               placeholder={s.hasToken ? 'Neuen Token einfügen, um ihn zu ersetzen' : 'Token einfügen'}
               aria-invalid={s.errors.token ? true : undefined} aria-describedby={s.errors.token ? `${uid}-token-err` : undefined}
@@ -66,11 +66,11 @@ export function SyncSection({ gatewayFactory, externalBusy, onBusyChange }: Sync
           {s.hasToken && <p className="sync-token-status" data-testid="sync_token_status">Token gespeichert ✓</p>}
         </div>
         <div className="sync-actions">
-          <button type="submit" className="sync-btn" data-testid="btn_sync_save" disabled={s.disabled || !s.loaded}>Speichern</button>
+          <button type="button" className="sync-btn" data-testid="btn_sync_save" disabled={s.disabled || !s.loaded} onClick={() => void s.save()}>Speichern</button>
           <button type="button" className="sync-btn" data-testid="btn_sync_test" disabled={s.disabled || !s.canSync} onClick={() => void s.test()}>Verbindung testen</button>
           <button type="button" className="sync-btn" data-testid="btn_clear_token" disabled={s.disabled || !s.hasToken} onClick={s.askClear}>Token löschen</button>
         </div>
-      </form>
+      </div>
 
       <div className="sync-actions">
         <button type="button" className="sync-btn sync-primary" data-testid="btn_sync" disabled={s.disabled || !s.canSync} onClick={() => void s.sync()}>

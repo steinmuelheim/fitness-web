@@ -67,4 +67,23 @@ describe('validateSyncConfig', () => {
     // never echoes the input
     expect(JSON.stringify(errs({ repo: 'SECRETREPO', token: 'tök€n' }))).not.toMatch(/SECRETREPO|tök/);
   });
+
+  it('branchRules_dotsAndRefChars', () => {
+    for (const branch of ['.', '..', 'a..b', 'a~b', 'a^b', 'a:b', 'a?b', 'a*b', 'a[b', 'a\\b', 'a/', 'a.', 'a.lock', 'a@{b', '-a']) {
+      expect(errs({ branch })?.branch, branch).toBeTruthy();
+    }
+    for (const branch of ['main', 'feature/x-1', 'v1.2', 'a@b', 'a.lockx']) expect(errs({ branch }), branch).toBeNull();
+  });
+
+  it('pathRules_trailingSlashEmptyAndDotSegments', () => {
+    for (const path of ['a/', 'a//b', './a', 'a/./b', 'a/..', 'a/']) expect(errs({ path })?.path, path).toBeTruthy();
+    expect(errs({ path: 'a/b.json' })).toBeNull();
+  });
+
+  it('repoRules_dotGitSuffix', () => {
+    expect(errs({ repo: 'me/fit.git' })?.repo).toBe('Ohne .git angeben');
+    expect(errs({ repo: 'me.git/fit' })?.repo).toBe('Ohne .git angeben');
+    expect(errs({ repo: 'me/git' })).toBeNull();
+    expect(errs({ repo: 'me/fit.github' })).toBeNull();
+  });
 });
