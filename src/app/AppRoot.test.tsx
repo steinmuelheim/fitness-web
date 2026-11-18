@@ -34,8 +34,8 @@ describe('AppRoot', () => {
   it('appRoot_rendersEachRoutePlaceholder', async () => {
     const cases: [string, string][] = [
       ['/', 'Diese Woche'], ['/training', 'Training'], ['/schnell', 'Training als erledigt eintragen'],
-      ['/schnell/abc', 'Eintrag bearbeiten'], ['/trainings', 'Trainings (folgt)'],
-      ['/trainings/abc', 'Training Details (folgt)'], ['/verlauf/xyz', 'Verlauf (folgt)'],
+      ['/schnell/abc', 'Eintrag bearbeiten'], ['/trainings', 'Trainings'],
+      ['/trainings/abc', 'Training bearbeiten'], ['/verlauf/xyz', 'Verlauf (folgt)'],
       ['/einstellungen', 'Einstellungen (folgt)'], ['/uebungen', 'Übungen (folgt)'],
     ]
     for (const [path, title] of cases) {

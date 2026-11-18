@@ -12,6 +12,12 @@ export interface UseWorkoutControllerOptions {
   now?: () => Date;
   today?: () => LocalDate;
   newId?: () => string;
+  /**
+   * Edit mode: run the leave() cleanup when the screen unmounts (browser back, route change). Safe under StrictMode
+   * (the simulated unmount happens while loading, and a leave without changes writes nothing). Callers that delete
+   * the workout set `controller.leaveOnDispose = false` before disposing.
+   */
+  leaveOnDispose?: boolean;
   /** Commits pending field edits (see inputCommits); called before leave(). */
   flushInputs?: () => void;
   /** Test seam. */
@@ -43,6 +49,7 @@ export function useWorkoutController(opts: UseWorkoutControllerOptions = {}) {
     const o = optsRef.current;
     const factory = o.controllerFactory ?? ((r, x) => new WorkoutController(r, x));
     const c = factory(repo, { workoutId: o.workoutId, now: o.now, today: o.today, newId: o.newId });
+    if (o.workoutId !== undefined) c.leaveOnDispose = o.leaveOnDispose === true;
     let active = true;
     setController(c);
     setInitFailed(false);
