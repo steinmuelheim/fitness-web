@@ -1,0 +1,71 @@
+.workout {
+  --wk-warn-bg: #4a3200;
+  --wk-warn-text: #ffe0a3;
+  --wk-error-bg: #4d1a1a;
+  --wk-error-text: #ffd0d0;
+  --wk-done-bg: #7cc4ff;
+  --wk-done-text: #0b1a26;
+  --wk-snack-bg: #ececec;
+  --wk-snack-text: #121212;
+  --wk-snack-action: #0a4f8a;
+  --wk-input-bg: #121212;
+  padding: 12px 12px 120px; /* bottom room so the keyboard never hides the last fields */
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.workout h1 { font-size: 1.5rem; margin: 0; }
+.workout-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.workout-elapsed { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.workout-loading { color: var(--text-muted); text-align: center; margin: 32px 0; }
+
+.banner { padding: 12px; border-radius: 8px; font-weight: 600; }
+.banner-warn { background: var(--wk-warn-bg); color: var(--wk-warn-text); }
+.banner-error { background: var(--wk-error-bg); color: var(--wk-error-text); }
+
+.exercise-card { background: var(--surface); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.exercise-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.exercise-titles { min-width: 0; }
+.exercise-group { display: block; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
+.exercise-name { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
+.last-time { margin: 0; font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.text-btn { background: transparent; border-color: transparent; color: var(--accent); padding: 0 12px; }
+.add-set { align-self: flex-start; }
+
+.set-row { display: flex; align-items: center; gap: 8px; }
+.set-index { width: 20px; text-align: center; color: var(--text-muted); flex: none; }
+.set-input {
+  flex: 1 1 0; min-width: 48px; min-height: 48px; width: 0;
+  background: var(--wk-input-bg); text-align: center; font-size: 1.1rem; padding: 0 4px;
+}
+.set-input.dim { color: var(--text-muted); }
+.set-actions { display: flex; gap: 12px; flex: none; }
+.set-done, .set-delete { min-width: 48px; min-height: 48px; width: 48px; height: 48px; padding: 0; font-size: 1.3rem; }
+.set-done { color: var(--text-muted); }
+.set-done.on { background: var(--wk-done-bg); color: var(--wk-done-text); border-color: var(--wk-done-bg); font-weight: 700; }
+
+.workout-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.workout-actions button { min-height: 48px; }
+.workout-actions .primary, .modal .primary { background: var(--accent); color: #0b1a26; border-color: var(--accent); font-weight: 700; }
+.workout-actions button:disabled, .modal button:disabled { opacity: 0.5; }
+
+.snackbar-host { position: fixed; left: 0; right: 0; bottom: max(12px, env(safe-area-inset-bottom)); display: flex; justify-content: center; padding: 0 12px; pointer-events: none; z-index: 60; }
+.snackbar { pointer-events: auto; display: flex; align-items: center; gap: 12px; background: var(--wk-snack-bg); color: var(--wk-snack-text); border-radius: 8px; padding: 4px 4px 4px 16px; max-width: 100%; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+.snackbar-text { overflow-wrap: anywhere; }
+.snackbar-action { background: transparent; border-color: transparent; color: var(--wk-snack-action); font-weight: 700; padding: 0 12px; }
+
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; padding: 12px; z-index: 50; }
+.modal { background: var(--surface); border-radius: 12px; padding: 16px; width: min(100%, 480px); max-height: 90dvh; overflow-y: auto; }
+.modal-title { font-size: 1.2rem; margin: 0 0 8px; }
+.modal-text { margin: 0 0 12px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.modal .danger { color: #ffb4b4; }
+.modal-form { display: flex; flex-direction: column; gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.kind { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.kind label { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.kind input { min-width: 24px; min-height: 24px; }
+.picker-group { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin: 12px 0 4px; }
+.picker-item { display: block; width: 100%; text-align: left; padding: 0 12px; margin-bottom: 4px; }
