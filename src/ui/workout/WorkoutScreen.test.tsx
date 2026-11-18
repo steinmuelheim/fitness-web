@@ -1,0 +1,424 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RepoProvider } from '../../app/RepoContext'
+import { FitnessDb } from '../../data/db'
+import { FitnessRepository } from '../../data/repository'
+import type { Exercise, LoggedSet, MuscleGroup, Workout } from '../../domain/model'
+import WorkoutScreen, { type WorkoutScreenProps } from './WorkoutScreen'
+import { WorkoutController } from './workoutController'
+
+const T0 = '2026-11-12T10:00:00.000Z'
+const NOW = () => new Date(2026, 10, 12, 12, 0) // Thursday 2026-11-12
+const ex = (id: string, name: string, group: MuscleGroup, kind: Exercise['kind'] = 'WEIGHT_REPS', archived = false): Exercise =>
+  ({ id, name, group, kind, archived, updatedAt: T0 })
+const bench = ex('bench', 'Bankdrücken', 'CHEST')
+const dips = ex('dips', 'Dips', 'TRICEPS', 'REPS_ONLY')
+const squat = ex('squat', 'Kniebeuge', 'LEGS')
+const old = ex('old', 'Alte Übung', 'BACK', 'WEIGHT_REPS', true)
+const set = (id: string, exerciseId: string, weightKg: number | null, reps: number, done = true): LoggedSet =>
+  ({ id, exerciseId, weightKg, reps, done })
+const workout = (id: string, date: string, sets: LoggedSet[], finished: boolean, order?: string[]): Workout => ({
+  id, date, startedAt: T0, finishedAt: finished ? '2026-11-05T11:00:00.000Z' : null,
+  exerciseOrder: order ?? [...new Set(sets.map((s) => s.exerciseId))], sets, quick: null, updatedAt: T0,
+})
+const running = (sets: LoggedSet[], date = '2026-11-12', order?: string[]) => workout('run', date, sets, false, order)
+
+function Loc() { return <output data-testid="loc">{useLocation().pathname}</output> }
+
+interface Data { exercises?: Exercise[]; workouts?: Workout[]; props?: WorkoutScreenProps; repo?: FitnessRepository }
+
+async function show(data: Data = {}) {
+  const repo = data.repo ?? new FitnessRepository(new FitnessDb('wk-' + Math.random()))
+  await repo.saveExercises(data.exercises ?? [bench, dips, squat, old])
+  for (const w of data.workouts ?? []) await repo.saveWorkout(w)
+  let n = 0
+  const props: WorkoutScreenProps = { now: NOW, newId: () => `n${n++}`, ...data.props }
+  render(
+    <RepoProvider repository={repo}>
+      <MemoryRouter initialEntries={['/', '/training']} initialIndex={1}>
+        <Routes>
+          <Route path="/training" element={<WorkoutScreen {...props} />} />
+          <Route path="/" element={<p>HOME</p>} />
+        </Routes>
+        <Loc />
+      </MemoryRouter>
+    </RepoProvider>,
+  )
+  return repo
+}
+const showReady = async (data: Data = {}) => {
+  const repo = await show(data)
+  await waitFor(() => expect(screen.getByTestId('btn_finish')).toBeEnabled())
+  return repo
+}
+const stored = async (repo: FitnessRepository) => (await repo.workoutsNow()).find((w) => w.id === 'run')
+const input = (id: string) => screen.getByTestId(id) as HTMLInputElement
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers() })
+
+describe('WorkoutScreen', () => {
+  it('repsOnlyExercise_hasNoWeightField', async () => {
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false), set('d1', 'dips', null, 0, false)])] })
+    expect(screen.queryByTestId('weight_d1')).toBeNull()
+    expect(screen.getByTestId('reps_d1')).toBeInTheDocument()
+    expect(screen.getByTestId('weight_s1')).toHaveAttribute('inputmode', 'decimal')
+    expect(screen.getByTestId('reps_s1')).toHaveAttribute('inputmode', 'numeric')
+    const card = screen.getByTestId('exercise_card_bench')
+    expect(within(card).getByLabelText('Gewicht in kg, Satz 1')).toBe(screen.getByTestId('weight_s1'))
+    expect(within(card).getByLabelText('Wiederholungen, Satz 1')).toBe(screen.getByTestId('reps_s1'))
+  })
+
+  it('lastTimeLine_showsDoneSetsOnly', async () => {
+    const hist = workout('old', '2026-11-05', [
+      set('a', 'bench', 80, 5), set('b', 'bench', 80, 5), set('c', 'bench', 82.5, 4), set('d', 'bench', 90, 1, false),
+      set('e', 'dips', null, 25), set('f', 'dips', null, 22), set('g', 'dips', null, 20),
+    ], true)
+    await showReady({ workouts: [hist, running([], '2026-11-12', ['bench', 'dips', 'squat'])] })
+    expect(screen.getByTestId('last_time_bench')).toHaveTextContent('Letztes Mal: 80 kg × 5 · 80 × 5 · 82,5 × 4')
+    expect(screen.getByTestId('last_time_dips')).toHaveTextContent('Letztes Mal: 25 · 22 · 20 Wdh.')
+    expect(screen.getByTestId('last_time_squat')).toHaveTextContent('Noch kein Training')
+  })
+
+  it('addExerciseViaPicker_addsCardWithPrefilledFirstSet', async () => {
+    const user = userEvent.setup()
+    const hist = workout('old', '2026-11-05', [set('a', 'bench', 80, 5)], true)
+    const repo = await showReady({ workouts: [hist, running([])] })
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    await user.click(screen.getByTestId('pick_bench'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const card = await screen.findByTestId('exercise_card_bench')
+    expect(within(card).getByText('Bankdrücken')).toBeInTheDocument()
+    expect(within(card).getByText('Brust')).toBeInTheDocument()
+    const rows = within(card).getAllByTestId(/^set_row_/)
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]).getByLabelText('Gewicht in kg, Satz 1')).toHaveValue('80')
+    expect(within(rows[0]).getByLabelText('Wiederholungen, Satz 1')).toHaveValue('5')
+    await waitFor(async () => expect((await stored(repo))!.exerciseOrder).toEqual(['bench']))
+  })
+
+  it('picker_omitsExercisesAlreadyInWorkout_andArchived', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false)])] })
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).queryByTestId('pick_bench')).toBeNull()
+    expect(within(dialog).queryByTestId('pick_old')).toBeNull()
+    expect(within(dialog).getByTestId('pick_dips')).toBeInTheDocument()
+    expect(within(dialog).getByTestId('pick_squat')).toBeInTheDocument()
+    expect(within(dialog).getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Trizeps', 'Beine'])
+  })
+
+  it('newExerciseDialog_blankNameDisablesSave', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([])] })
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    await user.click(screen.getByTestId('btn_new_exercise'))
+    expect(screen.getByRole('dialog', { name: 'Neue Übung' })).toBeInTheDocument()
+    expect(screen.getByTestId('btn_create_exercise')).toBeDisabled()
+    await user.type(screen.getByTestId('new_name'), '   ')
+    expect(screen.getByTestId('btn_create_exercise')).toBeDisabled()
+    await user.type(screen.getByTestId('new_name'), 'Klimmzug')
+    expect(screen.getByTestId('btn_create_exercise')).toBeEnabled()
+  })
+
+  it('newExercise_isCreatedAndAdded', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([])] })
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    await user.click(screen.getByTestId('btn_new_exercise'))
+    await user.type(screen.getByTestId('new_name'), ' Klimmzug ')
+    await user.selectOptions(screen.getByTestId('new_group'), 'BACK')
+    await user.click(screen.getByTestId('new_kind_reps'))
+    await user.click(screen.getByTestId('btn_create_exercise'))
+    const card = await screen.findByText('Klimmzug')
+    expect(card).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const created = (await repo.exercisesNow()).find((e) => e.name === 'Klimmzug')!
+    expect(created).toMatchObject({ group: 'BACK', kind: 'REPS_ONLY', archived: false })
+    expect(screen.queryByTestId(`weight_${(await stored(repo))?.sets[0]?.id}`)).toBeNull()
+    await waitFor(async () => expect((await stored(repo))!.exerciseOrder).toEqual([created.id]))
+  })
+
+  it('ticking_persistsAndShowsHintOnRecord', async () => {
+    const user = userEvent.setup()
+    const hist = workout('old', '2026-11-05', [set('a', 'bench', 80, 5)], true)
+    const repo = await showReady({ workouts: [hist, running([set('s1', 'bench', 85, 5, false)])] })
+    await user.click(screen.getByTestId('done_s1'))
+    expect(screen.getByTestId('done_s1')).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(async () => expect((await stored(repo))!.sets[0].done).toBe(true))
+    expect(screen.getByTestId('snackbar_host')).toHaveTextContent('Neuer Rekord: Bankdrücken 85 kg × 5')
+    await user.click(screen.getByTestId('done_s1')) // untick
+    expect(screen.getByTestId('done_s1')).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(async () => expect((await stored(repo))!.sets[0].done).toBe(false))
+  })
+
+  it('tickRejected_showsSnackbar', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', null, 0, false), set('d1', 'dips', null, 0, false)])] })
+    await user.click(screen.getByTestId('done_s1'))
+    expect(screen.getByTestId('snackbar_host')).toHaveTextContent('Gewicht und Wdh. eingeben')
+    expect((await stored(repo))!.sets.every((s) => !s.done)).toBe(true)
+  })
+
+  it('tickRejected_repsOnlyAsksForRepsOnly', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('d1', 'dips', null, 0, false)])] })
+    await user.click(screen.getByTestId('done_d1'))
+    expect(screen.getByTestId('snackbar_host')).toHaveTextContent('Wdh. eingeben')
+  })
+
+  it('typingAndTicking_persistsValues_andFinishCloses', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', null, 0, false)])] })
+    await user.type(screen.getByTestId('weight_s1'), '82,5')
+    await user.type(screen.getByTestId('reps_s1'), '6')
+    await user.click(screen.getByTestId('done_s1'))
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 82.5, 6, true)))
+    await user.click(screen.getByTestId('btn_finish'))
+    await waitFor(() => expect(screen.getByTestId('loc')).toHaveTextContent('/'))
+    expect(screen.getByText('HOME')).toBeInTheDocument()
+    const w = (await repo.workoutsNow()).find((x) => x.id === 'run')!
+    expect(w.finishedAt).not.toBeNull()
+  })
+
+  it('clearWeightOnDoneSet_keepsSetDone_andResyncsOnBlur', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.clear(input('weight_s1'))
+    expect(input('weight_s1')).toHaveValue('')
+    expect(screen.getByTestId('done_s1')).toHaveAttribute('aria-pressed', 'true')
+    await user.tab()
+    expect(input('weight_s1')).toHaveValue('80')
+    expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 80, 5, true))
+  })
+
+  it('typeNewWeightOnDoneSet_updatesModel', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.clear(input('weight_s1'))
+    await user.type(input('weight_s1'), '82,5')
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 82.5, 5, true)))
+    expect(input('weight_s1')).toHaveValue('82,5')
+  })
+
+  it('invalidWeightInput_isIgnored', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', null, 0, false)])] })
+    await user.click(input('weight_s1'))
+    await user.paste('1.2.3')
+    expect(input('weight_s1')).toHaveValue('')
+    await user.paste('.')
+    expect(input('weight_s1')).toHaveValue('')
+    await user.type(input('weight_s1'), '82,25')
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(82.25))
+    await user.click(input('reps_s1'))
+    await user.paste('12a')
+    expect(input('reps_s1')).toHaveValue('')
+  })
+
+  it('undoneSet_emptyFieldPushesNull', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false)])] })
+    await user.clear(input('weight_s1'))
+    await user.clear(input('reps_s1'))
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', null, 0, false)))
+  })
+
+  it('deleteSet_showsUndoSnackbar_andUndoRestores', async () => {
+    const user = userEvent.setup()
+    const sets = [set('s1', 'bench', 80, 5), set('s2', 'bench', 85, 4), set('s3', 'bench', 90, 3, false)]
+    const repo = await showReady({ workouts: [running(sets)] })
+    await user.click(screen.getByTestId('btn_delete_set_s2'))
+    expect(screen.queryByTestId('set_row_s2')).toBeNull()
+    expect(screen.getByTestId('snackbar_host')).toHaveTextContent('Satz gelöscht')
+    await waitFor(async () => expect((await stored(repo))!.sets.map((s) => s.id)).toEqual(['s1', 's3']))
+    await user.click(screen.getByTestId('btn_undo'))
+    expect(await screen.findByTestId('set_row_s2')).toBeInTheDocument()
+    await waitFor(async () => expect((await stored(repo))!.sets).toEqual(sets))
+    expect(screen.queryByTestId('btn_undo')).toBeNull()
+  })
+
+  it('deleteSet_undoSnackbarAutoHides', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])], props: { snackbarMs: 30 } })
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('btn_undo')).toBeNull())
+  })
+
+  it('removeExerciseWithDoneSets_asksConfirmation_cancelKeeps', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5), set('s2', 'bench', 80, 5), set('s3', 'bench', 80, 5, false)])] })
+    await user.click(screen.getByTestId('btn_remove_exercise_bench'))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('Übung mit 2 Sätzen entfernen?')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Abbrechen' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByTestId('exercise_card_bench')).toBeInTheDocument()
+    expect((await stored(repo))!.exerciseOrder).toEqual(['bench'])
+    await user.click(screen.getByTestId('btn_remove_exercise_bench'))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Entfernen' }))
+    await waitFor(() => expect(screen.queryByTestId('exercise_card_bench')).toBeNull())
+    await waitFor(async () => expect((await stored(repo))!.exerciseOrder).toEqual([]))
+  })
+
+  it('removeExerciseWithoutDoneSets_isImmediate', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false)])] })
+    await user.click(screen.getByTestId('btn_remove_exercise_bench'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('exercise_card_bench')).toBeNull())
+    await waitFor(async () => expect((await stored(repo))!.exerciseOrder).toEqual([]))
+  })
+
+  it('finish_navigatesHome_onceOnDoubleTap', async () => {
+    const user = userEvent.setup()
+    const spy = vi.spyOn(WorkoutController.prototype, 'finish')
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.dblClick(screen.getByTestId('btn_finish'))
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect((await repo.workoutsNow()).filter((w) => w.finishedAt !== null)).toHaveLength(1)
+  })
+
+  it('finishDisabledWhileLoading', async () => {
+    const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
+    vi.spyOn(repo, 'runningOrCreate').mockReturnValue(new Promise(() => undefined))
+    await show({ repo })
+    expect(screen.getByText('Lädt …')).toBeInTheDocument()
+    expect(screen.getByTestId('btn_finish')).toBeDisabled()
+    expect(screen.getByTestId('btn_discard')).toBeDisabled()
+  })
+
+  it('initFailure_showsErrorWithoutCrash', async () => {
+    const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
+    vi.spyOn(repo, 'runningOrCreate').mockRejectedValue(new Error('boom'))
+    await show({ repo })
+    expect(await screen.findByText('Training konnte nicht geladen werden.')).toBeInTheDocument()
+    expect(screen.getByTestId('btn_back')).toBeInTheDocument()
+  })
+
+  it('discard_confirmThenDeletes', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 50, 5)])] })
+    await user.click(screen.getByTestId('btn_discard'))
+    expect(screen.getByRole('dialog', { name: 'Training wirklich verwerfen?' })).toBeInTheDocument()
+    expect(screen.queryByText('HOME')).toBeNull()
+    await user.click(screen.getByTestId('btn_discard_confirm'))
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    expect(await repo.runningWorkout()).toBeNull()
+    expect(await repo.workoutsNow()).toEqual([])
+  })
+
+  it('discard_cancelKeepsWorkout', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 50, 5)])] })
+    await user.click(screen.getByTestId('btn_discard'))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Abbrechen' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(await repo.runningWorkout()).not.toBeNull()
+  })
+
+  it('staleBanner_showsStartDate', async () => {
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)], '2026-11-09')] })
+    expect(screen.getByTestId('stale_banner')).toHaveTextContent('Dieses Training läuft seit Mo 09.11.')
+  })
+
+  it('noStaleBanner_forTodaysWorkout', async () => {
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    expect(screen.queryByTestId('stale_banner')).toBeNull()
+  })
+
+  it('saveErrorBanner_isShown', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false)])] })
+    vi.spyOn(repo, 'writeOwnWorkout').mockRejectedValue(new Error('disk'))
+    await user.click(screen.getByTestId('done_s1'))
+    expect(await screen.findByTestId('save_error')).toHaveTextContent('Speichern fehlgeschlagen')
+  })
+
+  it('notFound_text', async () => {
+    const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
+    await show({
+      repo,
+      props: { controllerFactory: (r, o) => new WorkoutController(r, { ...o, workoutId: 'missing' }) },
+    })
+    expect(await screen.findByText('Training nicht gefunden')).toBeInTheDocument()
+    expect(screen.queryByTestId('btn_finish')).toBeNull()
+  })
+
+  it('externalClose_showsBannerAndLeaves', async () => {
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])], props: { externalLeaveMs: 100 } })
+    await repo.deleteWorkout('run')
+    expect(await screen.findByText('Dieses Training wurde inzwischen an anderer Stelle beendet oder gelöscht.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+  })
+
+  it('elapsedHeader_updatesEvery30Seconds', async () => {
+    let current = new Date('2026-11-12T10:05:00.000Z')
+    const spy = vi.spyOn(globalThis, 'setInterval')
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])], props: { now: () => current } })
+    expect(screen.getByTestId('elapsed')).toHaveTextContent('00:05 h')
+    const tick = spy.mock.calls.find((c) => c[1] === 30_000)![0] as () => void
+    current = new Date('2026-11-12T11:10:00.000Z')
+    act(() => tick())
+    expect(screen.getByTestId('elapsed')).toHaveTextContent('01:10 h')
+  })
+
+  it('dialog_focusManagement_escCloses', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([])] })
+    const opener = screen.getByTestId('btn_add_exercise')
+    await user.click(opener)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(opener).toHaveFocus()
+    // backdrop click closes as well
+    await user.click(opener)
+    await user.click(screen.getByTestId('modal_backdrop'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(opener).toHaveFocus()
+    // clicking inside does not close
+    await user.click(opener)
+    await user.click(screen.getByRole('heading', { name: 'Übung hinzufügen' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('snackbar_undoHasPriority', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5), set('s2', 'bench', null, 0, false)])] })
+    await user.click(screen.getByTestId('done_s2')) // rejected tick -> message
+    expect(screen.getByTestId('snackbar_host')).toHaveTextContent('Gewicht und Wdh. eingeben')
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+    expect(screen.getByTestId('snackbar_host')).not.toHaveTextContent('Gewicht und Wdh. eingeben')
+    // a later message queues behind the undo option instead of replacing it
+    await user.click(screen.getByTestId('done_s2'))
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+  })
+
+  it('scrollIntoView_calledOnFocus_whenAvailable', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.click(input('weight_s1')) // jsdom has no scrollIntoView: must not throw
+    const fn = vi.fn()
+    Element.prototype.scrollIntoView = fn
+    try {
+      await user.click(input('reps_s1'))
+      expect(fn).toHaveBeenCalledWith({ block: 'center' })
+      expect(fn.mock.instances[0]).toBe(input('reps_s1'))
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
+  it('actionButtons_areButtons_withNames', async () => {
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    expect(screen.getByRole('button', { name: 'Satz löschen' })).toBe(screen.getByTestId('btn_delete_set_s1'))
+    expect(screen.getByRole('heading', { level: 1, name: 'Training' })).toBeInTheDocument()
+  })
+})
