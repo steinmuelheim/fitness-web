@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRepo } from '../../app/RepoContext';
 import { useSettings as useLiveSettings } from '../../app/useLiveData';
 import type { FitnessRepository } from '../../data/repository';
@@ -22,7 +22,7 @@ export class SettingsController {
   constructor(private readonly repo: FitnessRepository) {}
 
   private update(transform: (s: Settings) => Settings): Promise<void> {
-    const run = this.tail.then(async () => { await this.repo.saveSettings(transform(await this.repo.settingsNow())); });
+    const run = this.tail.then(async () => { await this.repo.updateSettings(transform); }); // atomic read-modify-write
     this.tail = run.catch(() => undefined);
     return run;
   }
@@ -50,12 +50,10 @@ export function useSettingsScreen() {
   const controller = useMemo(() => new SettingsController(repo), [repo]);
   const live = useLiveSettings();
   const [failed, setFailed] = useState(false);
-  const mounted = useRef(true);
-  mounted.current = true;
 
   /** Fire-and-forget wrapper used by the stepper buttons. */
   const run = (p: Promise<void>) => {
-    p.then(() => { if (mounted.current) setFailed(false); }, () => { if (mounted.current) setFailed(true); });
+    p.then(() => setFailed(false), () => setFailed(true));
   };
   return {
     settings: live.ready ? live.data ?? null : null,

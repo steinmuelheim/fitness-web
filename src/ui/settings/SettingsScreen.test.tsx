@@ -124,6 +124,7 @@ describe('SettingsScreen', () => {
     await withSettings(repo, s2 => { s2.groups.BICEPS.goalPerWeek = 6 })
     await show(repo)
     await withSettings(repo, s2 => { s2.groups.BICEPS.goalPerWeek = 7 })
+    expect(screen.getByTestId('goal_BICEPS_plus')).toBeEnabled()
     fireEvent.click(screen.getByTestId('goal_BICEPS_plus'))
     await waitFor(() => expect(text('goal_BICEPS_value')).toBe('7'))
     await new Promise(r => setTimeout(r, 50)) // let a wrong write (8) land if it were issued
@@ -197,11 +198,40 @@ describe('SettingsScreen', () => {
   it('failedSave_showsError_andQueueContinues', async () => {
     const repo = newRepo()
     const c = new SettingsController(repo)
-    const spy = vi.spyOn(repo, 'saveSettings').mockRejectedValueOnce(new Error('quota'))
+    const spy = vi.spyOn(repo, 'updateSettings').mockRejectedValueOnce(new Error('quota'))
     await expect(c.changeMinSets(1)).rejects.toThrow('quota')
     spy.mockRestore()
     await c.changeMinSets(1)
     expect((await repo.settingsNow()).minSetsPerDay).toBe(4)
+  })
+})
+
+describe('atomic settings update', () => {
+  const twoHandles = () => {
+    const name = 'atomic-' + Math.random()
+    return [new FitnessRepository(new FitnessDb(name)), new FitnessRepository(new FitnessDb(name))] as const
+  }
+  it('settings_updateIsAtomic_acrossTwoDbHandles', async () => {
+    const [a, b] = twoHandles()
+    const ca = new SettingsController(a), cb = new SettingsController(b)
+    const calls: Promise<void>[] = []
+    for (let i = 0; i < 5; i++) { calls.push(ca.changeMinSets(1)); calls.push(cb.changeMinSets(1)) }
+    await Promise.all(calls)
+    expect((await a.settingsNow()).minSetsPerDay).toBe(10) // 3 + 10 clamped; use rest days for an unclamped check
+    const more: Promise<void>[] = []
+    for (let i = 0; i < 3; i++) { more.push(ca.changeRestDays(1)); more.push(cb.changeRestDays(1)) }
+    await Promise.all(more)
+    expect((await b.settingsNow()).minRestDaysPerWeek).toBe(6) // 1 + 6 clamped at 6
+    await Promise.all([ca.changeGoal('ABS', -1), cb.changeGoal('ABS', -1)])
+    expect((await a.settingsNow()).groups.ABS.goalPerWeek).toBe(0) // 2 - 2: none lost
+  })
+
+  it('settings_updateSettings_stampsUpdatedAt_andReturnsStored', async () => {
+    const repo = newRepo(() => new Date('2026-11-12T09:00:00.000Z'))
+    const r = await repo.updateSettings(s => ({ ...s, minSetsPerDay: 5, updatedAt: 'ignored' }))
+    expect(r.minSetsPerDay).toBe(5)
+    expect(r.updatedAt).toBe('2026-11-12T09:00:00.000Z')
+    expect(await repo.settingsNow()).toEqual(r)
   })
 })
 

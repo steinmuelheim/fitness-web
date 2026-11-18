@@ -130,6 +130,52 @@ export class FitnessRepository {
     });
   }
 
+  /** Read -> pure fn -> write in ONE rw transaction (no lost update across tabs / sync); stamps updatedAt, returns the stored value. */
+  async updateSettings(fn: (s: Settings) => Settings): Promise<Settings> {
+    return this.db.transaction('rw', this.db.settings, async () => {
+      const next = fn(readSettings(await this.db.settings.get(1)));
+      const row = { ...next, id: 1 as const, updatedAt: this.stamp() };
+      await this.db.settings.put(row);
+      return readSettings(row);
+    });
+  }
+
+  /**
+   * Atomic exercise update: `fn` sees the stored exercise plus data read INSIDE the same transaction
+   * (`hasSets`: any workout has a set of it; `others`: all other exercises). Returns {error} to refuse.
+   */
+  async updateExercise(
+    id: string,
+    fn: (e: Exercise, ctx: { hasSets: boolean; others: Exercise[] }) => Exercise | { error: string },
+  ): Promise<{ ok: true; exercise: Exercise } | { ok: false; error: string }> {
+    return this.db.transaction('rw', this.db.exercises, this.db.workouts, async () => {
+      const cur = await this.db.exercises.get(id);
+      if (!cur) return { ok: false as const, error: 'not_found' };
+      const all = await this.db.exercises.toArray();
+      const workouts = (await this.db.workouts.toArray()).map(readWorkout);
+      const hasSets = workouts.some(w => w.sets.some(x => x.exerciseId === id));
+      const e = readExercise(cur);
+      const res = fn(e, { hasSets, others: all.filter(x => x.id !== id).map(readExercise) });
+      if ('error' in res) return { ok: false as const, error: res.error };
+      const stored = { ...res, id, updatedAt: this.stamp() };
+      await this.db.exercises.put(stored);
+      return { ok: true as const, exercise: stored };
+    });
+  }
+
+  /** Atomic insert: `build` sees all existing exercises read inside the same transaction (duplicate check). */
+  async createExercise(
+    build: (others: Exercise[]) => Exercise | { error: string },
+  ): Promise<{ ok: true; exercise: Exercise } | { ok: false; error: string }> {
+    return this.db.transaction('rw', this.db.exercises, async () => {
+      const res = build((await this.db.exercises.toArray()).map(readExercise));
+      if ('error' in res) return { ok: false as const, error: res.error };
+      const stored = { ...res, updatedAt: this.stamp() };
+      await this.db.exercises.put(stored);
+      return { ok: true as const, exercise: stored };
+    });
+  }
+
   async saveSettings(s: Settings): Promise<void> {
     await this.db.settings.put({ ...s, id: 1, updatedAt: this.stamp() });
   }

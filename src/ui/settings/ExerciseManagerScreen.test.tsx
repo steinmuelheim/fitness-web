@@ -48,6 +48,13 @@ async function show(repo: FitnessRepository, ids: string[] = ['n1', 'n2', 'n3'])
   return r
 }
 const stored = async (repo: FitnessRepository, id: string) => (await repo.exercisesNow()).find(e => e.id === id)!
+const twoHandles = async (exercises: Exercise[] = [], workouts: Workout[] = []) => {
+  const name = 'mgr2-' + Math.random()
+  const a = new FitnessRepository(new FitnessDb(name)), b = new FitnessRepository(new FitnessDb(name))
+  await a.saveExercises(exercises)
+  for (const w of workouts) await a.saveWorkout(w)
+  return [a, b] as const
+}
 const names = async (repo: FitnessRepository) => (await repo.exercisesNow()).map(e => e.name)
 afterEach(() => { vi.restoreAllMocks() })
 
@@ -128,8 +135,8 @@ describe('ExerciseManagerScreen', () => {
     // the controller enforces the lock itself (a stale form cannot change the kind)
     const { ExerciseController } = await import('./useExerciseManager')
     const c = new ExerciseController(repo, () => 'x')
-    expect(await c.update('bench', { name: 'Bank', group: 'CHEST', kind: 'REPS_ONLY' })).toEqual({ ok: true })
-    expect(await stored(repo, 'bench')).toMatchObject({ name: 'Bank', kind: 'WEIGHT_REPS' })
+    expect(await c.update('bench', { name: 'Bank', group: 'CHEST', kind: 'REPS_ONLY' })).toEqual({ ok: false, error: 'kind_locked' })
+    expect(await stored(repo, 'bench')).toMatchObject({ name: 'Bankdrücken', kind: 'WEIGHT_REPS' }) // whole save refused
     expect(await c.update('free', { name: 'Frei', group: 'ABS', kind: 'REPS_ONLY' })).toEqual({ ok: true })
     expect((await stored(repo, 'free')).kind).toBe('REPS_ONLY')
   })
@@ -302,5 +309,82 @@ describe('ExerciseManagerScreen', () => {
       expect(rule, sel).not.toBeNull()
       expect(Number(/min-height:\s*(\d+)px/.exec(rule![1])?.[1]), sel).toBeGreaterThanOrEqual(48)
     }
+  })
+
+  it('exercise_update_isAtomicWithKindLockCheck', async () => {
+    const { ExerciseController } = await import('./useExerciseManager')
+    const [a, b] = await twoHandles([bench])
+    const c = new ExerciseController(a, () => 'x')
+    await b.saveWorkout(workout('late', 'bench', false)) // a set appears after the form was opened
+    expect(await c.update('bench', { kind: 'REPS_ONLY' })).toEqual({ ok: false, error: 'kind_locked' })
+    expect((await stored(a, 'bench')).kind).toBe('WEIGHT_REPS')
+    // two handles updating different fields at the same time: neither update is lost
+    await Promise.all([a.updateExercise('bench', e => ({ ...e, name: 'Neu' })), b.updateExercise('bench', e => ({ ...e, group: 'ABS' }))])
+    expect(await stored(a, 'bench')).toMatchObject({ name: 'Neu', group: 'ABS' })
+    // concurrent: set insert and kind change race; either the kind change wins before any set exists, or it is refused
+    const [c2] = [new ExerciseController(a, () => 'y')]
+    const [r] = await Promise.all([c2.update('bench', { kind: 'WEIGHT_REPS' }), b.saveWorkout(workout('late2', 'bench', true))])
+    expect(r.ok).toBe(true)
+  })
+
+  it('exercise_duplicateName_checkedInsideTransaction', async () => {
+    const { ExerciseController } = await import('./useExerciseManager')
+    const [a, b] = await twoHandles()
+    let i = 0
+    const ca = new ExerciseController(a, () => 'a' + i++), cb = new ExerciseController(b, () => 'b' + i++)
+    const res = await Promise.all([ca.create('Dips', 'TRICEPS', 'REPS_ONLY'), cb.create('dips', 'TRICEPS', 'REPS_ONLY')])
+    expect(res.filter(r => r.ok)).toHaveLength(1)
+    expect(res.filter(r => !r.ok)).toEqual([{ ok: false, error: 'duplicate' }])
+    expect(await a.exercisesNow()).toHaveLength(1)
+  })
+
+  it('exercise_update_notFound', async () => {
+    const { ExerciseController } = await import('./useExerciseManager')
+    const repo = await newRepo()
+    expect(await repo.updateExercise('nope', e => e)).toEqual({ ok: false, error: 'not_found' })
+    expect(await new ExerciseController(repo, () => 'x').update('nope', { name: 'A' })).toEqual({ ok: false, error: 'missing' })
+    expect(await repo.exercisesNow()).toEqual([])
+  })
+
+  it('exercise_update_doesNotOverwriteConcurrentRename_ofOtherField', async () => {
+    const user = userEvent.setup()
+    const repo = await newRepo([bench])
+    const other = new FitnessRepository(new FitnessDb((repo as unknown as { db: { name: string } }).db.name))
+    await show(repo)
+    await user.click(screen.getByTestId('exercise_bench'))
+    await other.updateExercise('bench', e => ({ ...e, name: 'Flachbank' })) // renamed elsewhere while the form is open
+    await user.selectOptions(screen.getByTestId('exercise_group'), 'SHOULDER')
+    await user.click(screen.getByTestId('btn_exercise_save'))
+    await waitFor(async () => expect((await stored(repo, 'bench')).group).toBe('SHOULDER'))
+    expect((await stored(repo, 'bench')).name).toBe('Flachbank')
+  })
+
+  it('exercise_kindLockedAtSave_showsNotice_andKeepsOtherChanges', async () => {
+    const user = userEvent.setup()
+    const repo = await newRepo([bench])
+    const other = new FitnessRepository(new FitnessDb((repo as unknown as { db: { name: string } }).db.name))
+    await show(repo)
+    await user.click(screen.getByTestId('exercise_bench'))
+    await user.click(screen.getByTestId('exercise_kind_reps'))
+    const field = screen.getByTestId('exercise_name_field')
+    await user.clear(field); await user.type(field, 'Flachbank')
+    await other.saveWorkout(workout('late', 'bench', false))
+    await user.click(screen.getByTestId('btn_exercise_save'))
+    expect(await screen.findByTestId('kind_locked_reason')).toHaveTextContent('Art nicht änderbar: es gibt bereits Sätze')
+    expect(screen.getByTestId('exercise_name_field')).toBeInTheDocument() // form stays open
+    expect(await stored(repo, 'bench')).toMatchObject({ name: 'Bankdrücken', kind: 'WEIGHT_REPS' }) // whole save refused
+    expect(screen.getByRole('radio', { name: 'Gewicht + Wdh.' })).toBeChecked() // kind reset
+    await user.click(screen.getByTestId('btn_exercise_save')) // resubmit keeps the rename
+    await waitFor(async () => expect(await stored(repo, 'bench')).toMatchObject({ name: 'Flachbank', kind: 'WEIGHT_REPS' }))
+  })
+
+  it('name_nfcAndWhitespaceCollapsed_forDuplicateCheck', async () => {
+    const { ExerciseController } = await import('./useExerciseManager')
+    const repo = await newRepo([ex('b', 'Bank drücken', 'CHEST')])
+    const c = new ExerciseController(repo, () => 'n1')
+    expect(await c.create('Bank   dru\u0308cken', 'CHEST', 'WEIGHT_REPS')).toEqual({ ok: false, error: 'duplicate' })
+    expect(await c.create('BANK  DRÜCKEN', 'CHEST', 'WEIGHT_REPS')).toEqual({ ok: false, error: 'duplicate' })
+    expect(await c.create('  Schräg \t bank\u0308 ', 'CHEST', 'WEIGHT_REPS')).toEqual({ ok: true })
+    expect((await stored(repo, 'n1')).name).toBe('Schräg bank\u0308') // single spaces, NFC (k + U+0308 has no composed form)
   })
 })

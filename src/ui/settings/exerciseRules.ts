@@ -1,5 +1,10 @@
 import { MUSCLE_GROUPS, type Exercise, type MuscleGroup, type Workout } from '../../domain/model';
 
+/** Stored/displayed name: NFC, runs of whitespace collapsed to one space, trimmed. */
+export const displayName = (name: string): string => name.normalize('NFC').replace(/\s+/g, ' ').trim();
+/** Comparison key for duplicate checks. */
+export const nameKey = (name: string): string => displayName(name).toLocaleLowerCase('de');
+
 export type NameError = 'blank' | 'duplicate';
 export const NAME_ERROR_TEXT: Record<NameError, string> = {
   blank: 'Name darf nicht leer sein',
@@ -11,10 +16,10 @@ export const NAME_ERROR_TEXT: Record<NameError, string> = {
  * `selfId` excludes the exercise being edited/restored.
  */
 export function checkName(name: string, exercises: readonly Exercise[], selfId?: string): NameError | null {
-  const n = name.trim();
+  const n = displayName(name);
   if (n === '') return 'blank';
-  const key = n.toLowerCase();
-  return exercises.some(e => !e.archived && e.id !== selfId && e.name.trim().toLowerCase() === key) ? 'duplicate' : null;
+  const key = nameKey(n);
+  return exercises.some(e => !e.archived && e.id !== selfId && nameKey(e.name) === key) ? 'duplicate' : null;
 }
 
 /** Ids of exercises with at least one logged set in ANY workout (finished, running, ...): their kind is locked. */

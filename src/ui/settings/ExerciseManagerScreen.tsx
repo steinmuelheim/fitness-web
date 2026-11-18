@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { ROUTES, useGuardedNavigate } from '../../app/nav';
 import { GROUP_META, MUSCLE_GROUPS, type Exercise, type ExerciseKind, type MuscleGroup } from '../../domain/model';
 import { Banner, ConfirmDialog, Modal } from '../workout/parts';
-import { checkName, NAME_ERROR_TEXT } from './exerciseRules';
+import { checkName, displayName, NAME_ERROR_TEXT } from './exerciseRules';
 import { useExerciseManager, type ExerciseController } from './useExerciseManager';
 import './settings.css';
 
@@ -16,6 +16,7 @@ function ExerciseForm({ existing, all, kindLocked, controller, onClose }: {
   const [group, setGroup] = useState<MuscleGroup>(existing?.group ?? 'CHEST');
   const [kind, setKind] = useState<ExerciseKind>(existing?.kind ?? 'WEIGHT_REPS');
   const [failed, setFailed] = useState<string | null>(null);
+  const [kindRefused, setKindRefused] = useState(false);
   const busy = useRef(false);
   const error = checkName(name, all, existing?.id);
 
@@ -24,10 +25,15 @@ function ExerciseForm({ existing, all, kindLocked, controller, onClose }: {
     busy.current = true; // synchronous guard against a double tap
     try {
       const res = existing
-        ? await controller.update(existing.id, { name, group, kind })
+        ? await controller.update(existing.id, {
+          ...(displayName(name) !== existing.name ? { name } : {}),
+          ...(group !== existing.group ? { group } : {}),
+          ...(kind !== existing.kind ? { kind } : {}),
+        })
         : await controller.create(name, group, kind);
       if (res.ok) onClose();
       else if (res.error === 'blank' || res.error === 'duplicate') setFailed(NAME_ERROR_TEXT[res.error]);
+      else if (res.error === 'kind_locked') { setKindRefused(true); setKind(existing!.kind); } // nothing was saved
       else if (res.error === 'missing') setFailed('Übung nicht gefunden.');
     } catch {
       setFailed('Speichern fehlgeschlagen. Bitte erneut versuchen.');
@@ -49,14 +55,14 @@ function ExerciseForm({ existing, all, kindLocked, controller, onClose }: {
           </select>
         </label>
         {existing && <p className="field-hint">Wirkt rückwirkend auf alle bisherigen Trainings</p>}
-        <fieldset className="kind" disabled={kindLocked}>
+        <fieldset className="kind" disabled={kindLocked || kindRefused}>
           <legend>Art</legend>
           <label><input type="radio" name="kind" data-testid="exercise_kind_weight" checked={kind === 'WEIGHT_REPS'}
             onChange={() => setKind('WEIGHT_REPS')} /> {KIND_LABEL.WEIGHT_REPS}</label>
           <label><input type="radio" name="kind" data-testid="exercise_kind_reps" checked={kind === 'REPS_ONLY'}
             onChange={() => setKind('REPS_ONLY')} /> {KIND_LABEL.REPS_ONLY}</label>
         </fieldset>
-        {kindLocked && <p className="field-hint" data-testid="kind_locked_reason">Art nicht änderbar: es gibt bereits Sätze</p>}
+        {(kindLocked || kindRefused) && <p className="field-hint" data-testid="kind_locked_reason">Art nicht änderbar: es gibt bereits Sätze</p>}
         <div className="modal-actions">
           <button type="button" onClick={onClose}>Abbrechen</button>
           <button type="submit" className="primary" data-testid="btn_exercise_save" disabled={error !== null}>Speichern</button>
