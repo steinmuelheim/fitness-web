@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { StrictMode } from 'react'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RepoProvider } from '../../app/RepoContext'
 import { FitnessDb } from '../../data/db'
@@ -28,9 +29,11 @@ const running = (sets: LoggedSet[], date = '2026-11-12', order?: string[]) => wo
 const made: WorkoutController[] = []
 const settle = async () => { await made.at(-1)!.idle() }
 
+function Back() { const nav = useNavigate(); return <button type="button" data-testid="nav_back" onClick={() => nav(-1)}>zurück</button> }
+
 function Loc() { return <output data-testid="loc">{useLocation().pathname}</output> }
 
-interface Data { exercises?: Exercise[]; workouts?: Workout[]; props?: WorkoutScreenProps; repo?: FitnessRepository }
+interface Data { strict?: boolean; exercises?: Exercise[]; workouts?: Workout[]; props?: WorkoutScreenProps; repo?: FitnessRepository }
 
 async function show(data: Data = {}) {
   const repo = data.repo ?? new FitnessRepository(new FitnessDb('wk-' + Math.random()))
@@ -43,17 +46,18 @@ async function show(data: Data = {}) {
     controllerFactory: (r, o) => { const c = new WorkoutController(r, o); made.push(c); return c },
     ...data.props,
   }
-  render(
+  const tree = (
     <RepoProvider repository={repo}>
       <MemoryRouter initialEntries={['/', '/training']} initialIndex={1}>
         <Routes>
           <Route path="/training" element={<WorkoutScreen {...props} />} />
           <Route path="/" element={<p>HOME</p>} />
         </Routes>
-        <Loc />
+        <Loc /><Back />
       </MemoryRouter>
-    </RepoProvider>,
+    </RepoProvider>
   )
+  render(data.strict ? <StrictMode>{tree}</StrictMode> : tree)
   return repo
 }
 const showReady = async (data: Data = {}) => {
@@ -616,5 +620,113 @@ describe('WorkoutScreen', () => {
     expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
     await user.click(screen.getByTestId('btn_remove_exercise_bench')) // controller drops its undo entries
     await waitFor(() => expect(screen.queryByTestId('btn_undo')).toBeNull())
+  })
+
+  // ---- unmount and pointerdown flush ----
+
+  const typeDirty = async (user: ReturnType<typeof userEvent.setup>, id = 'weight_s1') => {
+    await user.type(input(id), '{Backspace}{Backspace}85') // still focused, not committed
+    expect(input(id)).toHaveFocus()
+  }
+  const back = () => fireEvent.click(screen.getByTestId('nav_back')) // no focus change, like a browser back
+
+  it('doneSet_typeThenBrowserBack_commitsBeforeUnmount', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await typeDirty(user)
+    back()
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await settle()
+    expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 85, 12, true))
+  })
+
+  it('doneSet_typeThenUnmount_commitsBeforeControllerDispose', async () => {
+    const user = userEvent.setup()
+    const order: string[] = []
+    const realUpdate = WorkoutController.prototype.updateSet
+    const realDispose = WorkoutController.prototype.dispose
+    vi.spyOn(WorkoutController.prototype, 'updateSet').mockImplementation(function (this: WorkoutController, id, patch) { order.push('updateSet'); return realUpdate.call(this, id, patch) })
+    vi.spyOn(WorkoutController.prototype, 'dispose').mockImplementation(function (this: WorkoutController) { order.push('dispose'); return realDispose.call(this) })
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await typeDirty(user)
+    order.length = 0
+    back()
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    expect(order).toEqual(['updateSet', 'dispose'])
+    await settle()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(85)
+  })
+
+  it('unmountWithNothingDirty_writesNothing', async () => {
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    back()
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await settle()
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('unmountAfterSetDeleted_isNoop', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12), set('s2', 'bench', 70, 10)])] })
+    await typeDirty(user)
+    act(() => made.at(-1)!.deleteSet('s1')) // row disappears while its edit is pending
+    back()
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await settle()
+    expect((await stored(repo))!.sets).toEqual([set('s2', 'bench', 70, 10, true)])
+  })
+
+  it('strictMode_unmountRemount_noSpuriousWrite', async () => {
+    const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await showReady({ repo, strict: true, workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await settle()
+    expect(write).not.toHaveBeenCalled()
+    expect(input('weight_s1')).toHaveValue('80')
+  })
+
+  it('unmountAfterFinish_doesNotWrite', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await typeDirty(user)
+    const finish = screen.getByTestId('btn_finish')
+    fireEvent.pointerDown(finish)
+    fireEvent.click(finish)
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await settle()
+    const calls = write.mock.calls.length
+    expect(write.mock.calls.at(-1)![2]!.finishedAt).not.toBeNull()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(85)
+    await settle()
+    expect(write.mock.calls.length).toBe(calls)
+  })
+
+  it('pointerdownOnNonInteractiveArea_doesNotFlush', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await typeDirty(user)
+    fireEvent.pointerDown(screen.getByRole('heading', { level: 1 }))
+    fireEvent.pointerDown(screen.getByTestId('exercise_card_bench'))
+    await settle()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(80)
+  })
+
+  it('pointerdownInsideFocusedInput_doesNotFlush', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await typeDirty(user)
+    fireEvent.pointerDown(input('weight_s1'))
+    await settle()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(80)
+  })
+
+  it('pointerdownOnButton_flushes', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await typeDirty(user)
+    fireEvent.pointerDown(screen.getByTestId('btn_add_exercise'))
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(85))
   })
 })

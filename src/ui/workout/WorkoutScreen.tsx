@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { ROUTES, useGuardedNavigate } from '../../app/nav';
 import { weekdayShort } from '../../domain/dates';
 import type { ExerciseKind, IsoInstant, LocalDate, MuscleGroup } from '../../domain/model';
@@ -100,6 +100,12 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     }
   };
 
+  // iOS does not blur an input when a button is tapped: flush on control taps only (not on scroll touches or
+  // taps into the focused field).
+  const onPointerDown = (e: PointerEvent<HTMLElement>) => {
+    if ((e.target as Element).closest?.('button, [role="button"], a, summary, label')) commits.flush();
+  };
+
   const lastDelete = useRef(-Infinity);
   const onDeleteSet = (setId: string) => {
     const t = nowMs();
@@ -112,7 +118,7 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
   const workout = state.workout;
   return (
     <InputCommitContext.Provider value={commits}>
-    <main className="workout" onPointerDownCapture={commits.flush}>
+    <main className="workout" onPointerDownCapture={onPointerDown}>
       <header className="workout-header">
         <h1>Training</h1>
         {state.elapsedStartedAt && (

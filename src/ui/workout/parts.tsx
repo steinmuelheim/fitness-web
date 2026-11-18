@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { InputCommitContext } from './inputCommits';
 import { formatWeight } from '../../domain/dates';
 import { GROUP_META, type Exercise, type ExerciseKind, type LoggedSet } from '../../domain/model';
@@ -44,6 +44,9 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
     if (v !== null) latest.current.onValue(v);
   }, []);
   useEffect(() => commits?.register(commit), [commits, commit]);
+  // Unmount (browser back, route change): commit a pending edit. Layout-effect cleanups run before the passive
+  // cleanup that disposes the controller. Nothing dirty (e.g. StrictMode's simulated unmount) => nothing happens.
+  useLayoutEffect(() => commit, [commit]);
 
   useEffect(() => {
     if (!focused.current && text !== format(value)) setText(format(value));
