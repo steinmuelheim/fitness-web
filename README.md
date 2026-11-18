@@ -1,20 +1,176 @@
 # Fitness
 
-Workout-Tracker als PWA (React, TypeScript, Vite). Daten liegen lokal in IndexedDB (Dexie).
+Fitness ist ein Workout-Tracker für den Browser. Du trägst deine Trainings und Sätze ein, siehst deine Woche auf einen Blick und verfolgst deine Fortschritte pro Übung. Die App ist eine PWA. Das heißt: Du kannst sie wie eine normale App auf dem Handy oder Mac installieren, und sie läuft auch ohne Internet. Deine Daten liegen auf deinem Gerät. Wenn du willst, gleichst du sie über ein privates GitHub-Repository zwischen mehreren Geräten ab.
 
-## Befehle
+## Funktionen
 
-- `npm install` – Abhängigkeiten installieren
-- `npm run dev` – Entwicklungsserver starten
-- `npm run test` – Tests ausführen (Vitest)
-- `npm run typecheck` – TypeScript prüfen
-- `npm run build` – Produktions-Build (`VITE_BASE` setzt den Basispfad, Standard `/fitness-web/`)
+- Startseite mit Wochenübersicht (Wochenziele und Ruhetage)
+- Training live: Sätze eintragen, abhaken, beenden
+- Schnell-Eintrag: ein Training nachträglich als erledigt eintragen
+- Trainingsliste mit Details und Bearbeiten
+- Übungsverlauf mit Diagramm und Rekorden
+- Einstellungen (Wochenziele, Übungen, Synchronisation)
+- Export und Import als Datei (Backup)
+- Abgleich über ein privates GitHub-Repository
+- Installierbar und offline nutzbar
 
-## Deployment
+## Einrichtung
 
-- Das Code-Repo `fitness-web` ist öffentlich auf GitHub; unter Settings → Pages als Quelle „GitHub Actions“ wählen.
-- Jeder Push auf `main` baut und veröffentlicht die App (`.github/workflows/deploy.yml`). Der Workflow setzt `VITE_BASE` aus dem Repo-Namen, lokal gilt der Standard `/fitness-web/`.
-- `npm run check:dist` prüft den Build auf unerwartete externe URLs.
-- Die Sync-Datei gehört in ein separates, PRIVATES Daten-Repo (nicht in dieses öffentliche Repo). Die vollständige Einrichtung folgt in der Anleitung (Task 19).
-- Icons neu erzeugen: `npm run icons`.
-- Für ein User-/Organisations-Pages-Repo (`<user>.github.io`) liegt die App unter `/`: dort im Workflow `VITE_BASE: /` setzen.
+Du brauchst einen GitHub-Account und ein Terminal (auf dem Mac: Programm „Terminal"). Alle Schritte mit „von dir auszuführen" führst du selbst aus. Es gibt zwei Repositories:
+
+- `fitness-web`: der Programmcode. Öffentlich. Dort liegen nie Trainingsdaten.
+- `fitness-data`: deine Trainingsdaten. Privat.
+
+### A. Code-Repository `fitness-web` auf GitHub anlegen
+
+1. Öffne <https://github.com/new>.
+2. Repository name: `fitness-web`.
+3. Wähle „Public" (öffentlich).
+4. Setze keine Haken bei „Add a README", „.gitignore" oder „license". Das Repository soll leer bleiben.
+5. Klicke auf „Create repository".
+6. GitHub zeigt dir die Adresse des Repositorys, zum Beispiel `https://github.com/<name>/fitness-web.git`. `<name>` ist dein GitHub-Benutzername.
+
+Jetzt lädst du den Code hoch. Ein „Remote" ist eine Verknüpfung von deinem lokalen Ordner mit einem Repository bei GitHub. Der Code liegt derzeit auf dem Branch `web-mvp`. GitHub veröffentlicht aber nur Änderungen auf `main`. Darum führst du zuerst `web-mvp` in `main` zusammen.
+
+Von dir auszuführen, im Ordner `fitness-web`:
+
+```
+git switch main
+git merge web-mvp
+git remote add origin https://github.com/<name>/fitness-web.git
+git push -u origin main
+```
+
+Erklärung:
+
+1. `git switch main` wechselt auf den Branch `main`.
+2. `git merge web-mvp` übernimmt alle Änderungen aus `web-mvp`.
+3. `git remote add origin …` verknüpft den Ordner mit GitHub. Ersetze `<name>` durch deinen Benutzernamen.
+4. `git push -u origin main` lädt den Code hoch.
+
+GitHub fragt eventuell nach deinen Zugangsdaten. Folge dann den Hinweisen im Terminal.
+
+### B. GitHub Pages aktivieren (App veröffentlichen)
+
+1. Öffne dein Repository `fitness-web` auf GitHub.
+2. Klicke auf „Settings".
+3. Klicke links auf „Pages".
+4. Wähle bei „Source" den Eintrag „GitHub Actions".
+5. Öffne den Reiter „Actions". Dort läuft der Workflow „Deploy to GitHub Pages". Er läuft bei jedem Push auf `main`.
+   Wenn er noch nicht gelaufen ist (zum Beispiel weil du Pages erst nach dem Push aktiviert hast): Klicke links auf „Deploy to GitHub Pages", dann rechts auf „Run workflow" und bestätige.
+6. Warte, bis ein grüner Haken erscheint. Das dauert ein bis zwei Minuten. Ein rotes Kreuz heißt: Etwas ist schiefgegangen. Klicke auf den Lauf, um den Fehler zu lesen.
+7. Deine App liegt dann unter `https://<name>.github.io/fitness-web/`. Die genaue Adresse steht auch im Lauf unter „deploy".
+
+Prüfe: Öffne die Adresse im Browser. Du solltest die Startseite „Diese Woche" sehen.
+
+### C. Privates Daten-Repository `fitness-data` anlegen
+
+1. Öffne <https://github.com/new>.
+2. Repository name: `fitness-data`.
+3. Wähle „Private" (privat). Das ist wichtig, damit niemand deine Daten sieht.
+4. Setze den Haken bei „Add a README file". Ohne README existiert noch kein Branch, und der Abgleich schlägt fehl.
+5. Klicke auf „Create repository".
+
+### D. Zugangsschlüssel (Token) erzeugen
+
+Ein Token ist ein langes Passwort, das nur für einen bestimmten Zweck gilt. Die App darf damit nur in `fitness-data` lesen und schreiben.
+
+1. Klicke auf GitHub oben rechts auf dein Profilbild, dann auf „Settings".
+2. Scrolle links ganz nach unten und klicke auf „Developer settings".
+3. Klicke auf „Personal access tokens", dann auf „Fine-grained tokens".
+4. Klicke auf „Generate new token".
+5. Token name: zum Beispiel `fitness-app`.
+6. Expiration (Ablaufdatum): Wähle einen Zeitraum, zum Beispiel 90 Tage oder ein Jahr.
+7. Repository access: Wähle „Only select repositories" und dann `fitness-data`.
+8. Permissions: Klicke auf „Repository permissions". Suche „Contents" und stelle „Read and write" ein. Andere Rechte brauchst du nicht.
+9. Klicke auf „Generate token".
+10. Kopiere den Token sofort (er beginnt meist mit `github_pat_`). GitHub zeigt ihn nur dieses eine Mal. Bewahre ihn zum Beispiel in deinem Passwortmanager auf.
+
+Wenn der Token abläuft: Der Abgleich zeigt „Token ungültig oder abgelaufen". Erzeuge dann einen neuen Token (Schritte 4 bis 10). Trage ihn auf jedem Gerät in der App ein (siehe F). Der alte Token wird dadurch ersetzt.
+
+Token widerrufen (zum Beispiel bei Verlust des Handys): GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens. Klicke beim Token auf „Delete" bzw. „Revoke". Ab dann funktioniert er nirgends mehr.
+
+### E. App öffnen und installieren
+
+Öffne die App-Adresse (`https://<name>.github.io/fitness-web/`) auf dem Gerät.
+
+- Android, Chrome: Menü (drei Punkte) → „App installieren". Dann erscheint ein Symbol auf dem Startbildschirm.
+- iPhone, Safari: Teilen-Symbol (Quadrat mit Pfeil) → „Zum Home-Bildschirm" → „Hinzufügen". Starte die App danach über das Symbol.
+- Mac, Chrome: Klicke in der Adressleiste auf das Installieren-Symbol oder wähle Menü → „Installieren".
+- Mac, Safari: Menü „Ablage" → „Zum Dock hinzufügen".
+
+Beim ersten Start braucht das Gerät Internet. Danach läuft die App auch offline. Die App meldet dann einmalig: „Die App funktioniert jetzt auch offline."
+
+### F. Abgleich einrichten
+
+1. Öffne in der App oben rechts das Zahnrad (Einstellungen).
+2. Scrolle zum Abschnitt „Synchronisation". Dort gibt es auch eine kurze Anleitung („So richtest du den Abgleich ein").
+3. Fülle die Felder aus:
+   - Repository: `<name>/fitness-data` (also dein Benutzername, Schrägstrich, `fitness-data`)
+   - Pfad: `fitness-data.json` (Vorgabe, so lassen)
+   - Branch: `main` (Vorgabe, so lassen)
+   - Gerätename: zum Beispiel `Pixel` oder `iPhone` (Vorgabe: `Browser`)
+   - Token: den kopierten Token einfügen
+4. Tippe auf „Speichern". Unter dem Token-Feld erscheint „Token gespeichert ✓".
+5. Tippe auf „Verbindung testen". Bei Erfolg erscheint eine Bestätigung. Bei einem Fehler erscheint eine rote Meldung mit der Ursache.
+6. Tippe auf „Synchronisieren". Darunter steht danach „Letzter Abgleich: …".
+
+Auf dem zweiten Gerät machst du dasselbe: App installieren, gleiche Felder, derselbe Token (oder ein eigener Token für dieses Gerät), dann „Synchronisieren".
+
+Wann abgleichen? Drücke „Synchronisieren" vor dem Training (holt Änderungen von deinen anderen Geräten) und nach dem Training (lädt dein neues Training hoch). Der Abgleich läuft nie von selbst im Hintergrund.
+
+### G. Backup: Export und Import
+
+Der Abgleich ist kein Ersatz für ein Backup. Exportiere deine Daten regelmäßig.
+
+1. Einstellungen → „Daten sichern" → „Daten exportieren". Du erhältst eine `.json`-Datei. Auf manchen Geräten (vor allem iPhone) gibt es zusätzlich „Teilen". Damit legst du die Datei zum Beispiel in der Dateien-App oder in iCloud ab.
+2. Wiederherstellen: „Daten importieren" und die `.json`-Datei auswählen. Die App zeigt dann, was passieren würde. Du wählst:
+   - „Zusammenführen": Die Datei wird zu deinen Daten hinzugefügt. Bei einem Konflikt bleibt der vorhandene Eintrag. Das ist die sichere Wahl.
+   - „Alles ersetzen": Deine aktuellen Daten werden durch die Datei ersetzt. Die App fragt noch einmal nach. Ein laufendes Training bleibt erhalten.
+
+Zusätzlich speichert GitHub bei jedem Abgleich eine neue Version der Datei im Repository `fitness-data`. Unter „History" siehst du alle früheren Stände. So kannst du auch dort einen alten Stand zurückholen.
+
+### H. Wichtige Hinweise
+
+- Deine Daten liegen an zwei Orten: lokal im Browser deines Geräts und, wenn du den Abgleich nutzt, im privaten Repository `fitness-data`.
+- Löschst du die Browserdaten (Website-Daten, „Verlauf und Websitedaten löschen"), sind die lokalen Daten weg. Mit Abgleich oder Export kannst du sie zurückholen.
+- iPhone: Safari kann Daten von Webseiten nach einigen Wochen ohne Nutzung löschen. Das passiert nicht, wenn du die App zum Home-Bildschirm hinzugefügt hast. Exportiere trotzdem regelmäßig.
+- Ein laufendes Training wird nie abgeglichen. Erst nach „Training beenden" wird es beim nächsten Abgleich hochgeladen.
+- Das Token liegt nur auf dem jeweiligen Gerät. Es steht weder im Export noch im Daten-Repository.
+- Verlierst du ein Gerät, widerrufe das Token in GitHub (siehe D).
+- Wichtig: Das Code-Repository `fitness-web` ist öffentlich. Lege dort nie Trainingsdaten ab. Die Sync-Datei gehört nur in `fitness-data` (privat).
+
+### I. Für Entwickler
+
+Voraussetzung: Node.js 22 oder neuer.
+
+```
+npm ci            # Abhängigkeiten exakt nach Lock-Datei installieren
+npm run dev       # Entwicklungsserver starten
+npm run test      # Tests ausführen (Vitest)
+npm run typecheck # TypeScript prüfen
+npm run build     # Produktions-Build nach dist/ (VITE_BASE setzt den Basispfad, Standard /fitness-web/)
+npm run check:dist # Build auf unerwartete externe URLs prüfen
+npm run icons     # Icons neu erzeugen
+```
+
+Ordnerstruktur:
+
+- `src/domain`: reine Logik (Modell, Datum, Wochenstatus, Rekorde, Startübungen)
+- `src/data`: Datenbank (IndexedDB über Dexie), Repository, Export-Datei
+- `src/sync`: Abgleich mit GitHub (Zugriff, Zusammenführen, Ablauf)
+- `src/app`: App-Gerüst, Routing (Hash-Adressen), Navigation, Live-Daten
+- `src/pwa`: Service Worker, Update-Hinweis, Speicherstatus
+- `src/ui`: Bildschirme (home, workout, quick, history, exerciseHistory, settings)
+- `docs`: Entwurf, Plan, manuelle Geräte-Checkliste
+- `.github/workflows/deploy.yml`: baut und veröffentlicht die App bei Push auf `main`
+
+Für ein Repository `<user>.github.io` (App unter `/`) setze im Workflow `VITE_BASE: /`.
+
+### J. Bekannte Grenzen
+
+- Es gibt keinen automatischen Abgleich im Hintergrund. Du drückst „Synchronisieren" selbst.
+- Bearbeitest du dasselbe laufende Training gleichzeitig auf zwei Geräten, gewinnt der letzte Schreibvorgang. Laufende Trainings werden nicht abgeglichen.
+- Löschvermerke (Hinweise „dieses Training wurde gelöscht") wachsen unbegrenzt, bleiben aber sehr klein.
+- Es gibt eine separate Android-Version. Sie ist nicht installiert und hat mit dieser Web-App keine gemeinsamen Daten.
+- Die Checkliste für echte Geräte steht in `docs/manual-device-checklist.md`. Nicht alles ließ sich ohne echtes Handy und echtes GitHub prüfen.
