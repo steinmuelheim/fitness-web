@@ -13,20 +13,30 @@ export const ROUTES = {
   exerciseManager: '/uebungen',
 } as const;
 
+/**
+ * False when the browser history says we are on the first in-app entry (deep link / reload), so going
+ * back would leave the app. Routers without window history (MemoryRouter: state is null) are unknown -> true.
+ */
+function hasBackEntry(): boolean {
+  const st = window.history.state as { idx?: number } | null;
+  if (st === null || typeof st !== 'object') return true;
+  return typeof st.idx === 'number' && st.idx > 0;
+}
+
 /** Double-tap-safe navigation helpers. */
 export function useGuardedNavigate() {
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, key } = useLocation();
   const pathRef = useRef(pathname);
   pathRef.current = pathname;
   const pendingGo = useRef<string | null>(null);
   const pendingPop = useRef(false);
 
-  // A committed location change settles any pending navigation.
+  // A committed location change (any new location key, even same path) settles any pending navigation.
   useEffect(() => {
     pendingGo.current = null;
     pendingPop.current = false;
-  }, [pathname]);
+  }, [key]);
 
   const go = useCallback((path: string) => {
     if (pendingGo.current === path || pathRef.current === path) return;
@@ -37,7 +47,8 @@ export function useGuardedNavigate() {
   const popIfCurrent = useCallback((path: string) => {
     if (pathRef.current !== path || pendingPop.current) return;
     pendingPop.current = true;
-    navigate(-1);
+    if (!hasBackEntry()) navigate(ROUTES.home, { replace: true });
+    else navigate(-1);
   }, [navigate]);
 
   return { go, popIfCurrent };

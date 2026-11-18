@@ -1,27 +1,49 @@
 import { act, render } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { ROUTES, useGuardedNavigate } from './nav'
 
 type Nav = ReturnType<typeof useGuardedNavigate>
-function Probe({ onNav, onLoc }: { onNav: (n: Nav) => void; onLoc: (p: string) => void }) {
+function Probe({ onNav, onLoc, onSearch }: { onNav: (n: Nav) => void; onLoc: (p: string) => void; onSearch: (s: string) => void }) {
   const nav = useGuardedNavigate()
   onNav(nav)
-  onLoc(useLocation().pathname)
+  const loc = useLocation()
+  onLoc(loc.pathname)
+  onSearch(loc.search)
   return null
 }
 function setup(initial: string[], index?: number) {
   let nav!: Nav
   let path = ''
+  let search = ''
   render(
     <MemoryRouter initialEntries={initial} initialIndex={index}>
-      <Probe onNav={n => { nav = n }} onLoc={p => { path = p }} />
+      <Probe onNav={n => { nav = n }} onLoc={p => { path = p }} onSearch={q => { search = q }} />
     </MemoryRouter>,
   )
-  return { nav: () => nav, path: () => path }
+  return { nav: () => nav, path: () => path, search: () => search }
 }
 
 describe('nav', () => {
+  afterEach(() => { window.history.replaceState(null, '') })
+
+  it('popIfCurrent_withoutHistory_fallsBackToHome', () => {
+    window.history.replaceState({ idx: 0 }, '')
+    const t = setup(['/training'])
+    act(() => { t.nav().popIfCurrent('/training') })
+    expect(t.path()).toBe('/')
+  })
+
+  it('go_samePathWithDifferentSearch_isNotSwallowedForever', () => {
+    const t = setup(['/training'])
+    act(() => { t.nav().go('/training?a=1') })
+    expect(t.search()).toBe('?a=1')
+    act(() => { t.nav().popIfCurrent('/training') })
+    expect(t.search()).toBe('')
+    act(() => { t.nav().go('/training?a=1') })
+    expect(t.search()).toBe('?a=1')
+  })
+
   it('doubleTapNavigation_pushesOnce', () => {
     const t = setup(['/'])
     act(() => { t.nav().go(ROUTES.workout); t.nav().go(ROUTES.workout) })
