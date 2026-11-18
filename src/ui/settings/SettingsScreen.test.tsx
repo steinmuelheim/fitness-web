@@ -186,13 +186,15 @@ describe('SettingsScreen', () => {
     expect(await screen.findByText('HOME')).toBeInTheDocument()
   })
 
-  it('placeholderSectionsPresent_forTask17b', async () => {
+  it('sectionsPresent_dataAndSync', async () => {
     await show()
     const data = screen.getByTestId('section_data')
     const sync = screen.getByTestId('section_sync')
     expect(within(data).getByRole('heading', { name: 'Daten sichern' })).toBeInTheDocument()
     expect(within(sync).getByRole('heading', { name: 'Synchronisation' })).toBeInTheDocument()
     expect(data).not.toBe(sync)
+    expect(within(sync).getByTestId('btn_sync')).toBeInTheDocument()
+    expect(within(data).getByTestId('btn_export')).toBeInTheDocument()
   })
 
   it('failedSave_showsError_andQueueContinues', async () => {

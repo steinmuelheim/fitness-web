@@ -16,6 +16,10 @@ export interface DataSectionProps {
   shareFile?: (name: string, text: string) => Promise<void>;
   /** Whether to offer "Teilen"; default: detected from the browser. */
   canShare?: boolean;
+  /** True while a sync runs: all buttons are disabled. */
+  externalBusy?: boolean;
+  /** Reports whether an import/export operation is in progress. */
+  onBusyChange?: (busy: boolean) => void;
 }
 
 function browserCanShare(): boolean {
@@ -31,14 +35,25 @@ async function browserShare(name: string, text: string): Promise<void> {
 
 type ExportStatus = { kind: 'ok'; text: string } | { kind: 'error'; text: string } | null;
 
-export function DataSection({ now, readFile, saveFile, shareFile, canShare }: DataSectionProps) {
+export function DataSection({ now, readFile, saveFile, shareFile, canShare, externalBusy = false, onBusyChange }: DataSectionProps) {
   const repo = useRepo();
   const [ctrl] = useState(() => new ImportController(repo, { now, readFile }));
   const view = useSyncExternalStore(ctrl.subscribe, ctrl.getView);
   const { state, busy } = view;
   const [exportStatus, setExportStatus] = useState<ExportStatus>(null);
   const exporting = useRef(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const blocked = externalBusy || exportBusy;
+  const busyCb = useRef(onBusyChange);
+  busyCb.current = onBusyChange;
+  const anyBusy = busy || exportBusy || state.kind === 'planned' || state.kind === 'confirmReplace';
+  useEffect(() => {
+    busyCb.current?.(anyBusy);
+    return () => { if (anyBusy) busyCb.current?.(false); };
+  }, [anyBusy]);
   const mounted = useRef(true);
+  const externalBusyRef = useRef(externalBusy);
+  externalBusyRef.current = externalBusy;
   const fileInput = useRef<HTMLInputElement>(null);
   const importButton = useRef<HTMLButtonElement>(null);
   const shareAvailable = useState(() => canShare ?? browserCanShare())[0];
@@ -54,8 +69,9 @@ export function DataSection({ now, readFile, saveFile, shareFile, canShare }: Da
   }, [dialogOpen]);
 
   const runExport = async (mode: 'download' | 'share') => {
-    if (exporting.current) return;
+    if (exporting.current || externalBusyRef.current) return;
     exporting.current = true;
+    setExportBusy(true);
     try {
       const built = await buildExport(repo, now);
       if (mode === 'download') await (saveFile ?? downloadTextFile)(built.filename, built.json);
@@ -69,6 +85,7 @@ export function DataSection({ now, readFile, saveFile, shareFile, canShare }: Da
       if (mounted.current) setExportStatus({ kind: 'error', text: `${mode === 'share' ? 'Teilen' : 'Export'} fehlgeschlagen: ${msg}` });
     } finally {
       exporting.current = false;
+      if (mounted.current) setExportBusy(false);
     }
   };
 
@@ -82,11 +99,11 @@ export function DataSection({ now, readFile, saveFile, shareFile, canShare }: Da
   return (
     <>
       <div className="data-actions">
-        <button type="button" className="data-btn" data-testid="btn_export" onClick={() => void runExport('download')}>Daten exportieren</button>
+        <button type="button" className="data-btn" data-testid="btn_export" disabled={blocked} onClick={() => void runExport('download')}>Daten exportieren</button>
         {shareAvailable && (
-          <button type="button" className="data-btn" data-testid="btn_share" onClick={() => void runExport('share')}>Teilen</button>
+          <button type="button" className="data-btn" data-testid="btn_share" disabled={blocked} onClick={() => void runExport('share')}>Teilen</button>
         )}
-        <button type="button" className="data-btn" data-testid="btn_import" ref={importButton} disabled={busy}
+        <button type="button" className="data-btn" data-testid="btn_import" ref={importButton} disabled={busy || blocked}
           onClick={() => fileInput.current?.click()}>Daten importieren</button>
         <input ref={fileInput} type="file" accept=".json,application/json" hidden tabIndex={-1}
           data-testid="import_file_input" aria-label="Exportdatei auswählen" onChange={onFile} />
