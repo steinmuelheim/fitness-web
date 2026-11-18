@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -25,6 +25,9 @@ const workout = (id: string, date: string, sets: LoggedSet[], finished: boolean,
 })
 const running = (sets: LoggedSet[], date = '2026-11-12', order?: string[]) => workout('run', date, sets, false, order)
 
+const made: WorkoutController[] = []
+const settle = async () => { await made.at(-1)!.idle() }
+
 function Loc() { return <output data-testid="loc">{useLocation().pathname}</output> }
 
 interface Data { exercises?: Exercise[]; workouts?: Workout[]; props?: WorkoutScreenProps; repo?: FitnessRepository }
@@ -34,7 +37,12 @@ async function show(data: Data = {}) {
   await repo.saveExercises(data.exercises ?? [bench, dips, squat, old])
   for (const w of data.workouts ?? []) await repo.saveWorkout(w)
   let n = 0
-  const props: WorkoutScreenProps = { now: NOW, newId: () => `n${n++}`, ...data.props }
+  made.length = 0
+  const props: WorkoutScreenProps = {
+    now: NOW, newId: () => `n${n++}`,
+    controllerFactory: (r, o) => { const c = new WorkoutController(r, o); made.push(c); return c },
+    ...data.props,
+  }
   render(
     <RepoProvider repository={repo}>
       <MemoryRouter initialEntries={['/', '/training']} initialIndex={1}>
@@ -198,6 +206,7 @@ describe('WorkoutScreen', () => {
     const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
     await user.clear(input('weight_s1'))
     await user.type(input('weight_s1'), '82,5')
+    await user.tab()
     await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 82.5, 5, true)))
     expect(input('weight_s1')).toHaveValue('82,5')
   })
@@ -420,5 +429,192 @@ describe('WorkoutScreen', () => {
     await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
     expect(screen.getByRole('button', { name: 'Satz löschen' })).toBe(screen.getByTestId('btn_delete_set_s1'))
     expect(screen.getByRole('heading', { level: 1, name: 'Training' })).toBeInTheDocument()
+  })
+
+  // ---- done-set edits are committed, not pushed per keystroke ----
+
+  it('doneSet_backspaceToEmpty_neverPushesPrefixes', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}')
+    expect(input('weight_s1')).toHaveValue('')
+    await user.type(input('reps_s1'), '{Backspace}{Backspace}') // moving focus blurs weight: it re-syncs
+    expect(input('weight_s1')).toHaveValue('80')
+    expect(input('reps_s1')).toHaveValue('')
+    await user.tab()
+    await settle()
+    expect(input('reps_s1')).toHaveValue('12')
+    expect(screen.getByTestId('done_s1')).toHaveAttribute('aria-pressed', 'true')
+    expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 80, 12, true))
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('doneSet_typeNewValue_commitsOnBlur', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}82,5')
+    await settle()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(80) // not yet
+    await user.tab()
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 82.5, 12, true)))
+  })
+
+  it('doneSet_typeNewValue_commitsOnEnter', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('reps_s1'), '{Backspace}{Backspace}8{Enter}')
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 80, 8, true)))
+    expect(input('reps_s1')).toHaveFocus()
+  })
+
+  it('doneSet_typeThenTapFinish_commitsBeforeFinish', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}85') // no blur
+    expect(input('weight_s1')).toHaveFocus()
+    const finish = screen.getByTestId('btn_finish')
+    fireEvent.pointerDown(finish) // iOS: tapping a button does not blur the input
+    fireEvent.click(finish)
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    const w = (await repo.workoutsNow()).find((x) => x.id === 'run')!
+    expect(w.finishedAt).not.toBeNull()
+    expect(w.sets[0]).toEqual(set('s1', 'bench', 85, 12, true))
+  })
+
+  it('doneSet_typeThenToggleDone_commitsFirst', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}85')
+    const tick = screen.getByTestId('done_s1')
+    fireEvent.pointerDown(tick)
+    fireEvent.click(tick) // unticks
+    await waitFor(async () => expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 85, 12, false)))
+  })
+
+  it('doneSet_typeThenVisibilityHidden_commits', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}90')
+    const vis = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    vis.mockRestore()
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(90))
+  })
+
+  it('doneSet_typeThenPagehide_commits', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('reps_s1'), '{Backspace}{Backspace}7')
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    await waitFor(async () => expect((await stored(repo))!.sets[0].reps).toBe(7))
+  })
+
+  it('doneSet_partialAtBlur_resyncsToModel', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}')
+    await user.type(input('reps_s1'), '{Backspace}{Backspace}0') // reps 0 is invalid for a done set
+    await user.tab()
+    await settle()
+    expect(input('weight_s1')).toHaveValue('80')
+    expect(input('reps_s1')).toHaveValue('12')
+    expect((await stored(repo))!.sets[0]).toEqual(set('s1', 'bench', 80, 12, true))
+  })
+
+  it('undoneSet_stillPushesPerKeystroke', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12, false)])] })
+    await user.type(input('weight_s1'), '{Backspace}') // 8, still focused
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(8))
+    expect(input('weight_s1')).toHaveFocus()
+  })
+
+  it('doneSet_commitWhileAnotherFieldFocused_isIndependent', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12), set('s2', 'bench', 70, 10)])] })
+    await user.type(input('weight_s1'), '{Backspace}{Backspace}82,5')
+    await user.type(input('reps_s2'), '{Backspace}{Backspace}6') // moving focus committed weight_s1 only
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(82.5))
+    expect((await stored(repo))!.sets[1].reps).toBe(10)
+    await user.tab()
+    await waitFor(async () => expect((await stored(repo))!.sets[1]).toEqual(set('s2', 'bench', 70, 6, true)))
+  })
+
+  it('modelChange_resyncsTextWhenNotFocused', async () => {
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    act(() => made.at(-1)!.updateSet('s1', { weightKg: 90 }))
+    await waitFor(() => expect(input('weight_s1')).toHaveValue('90'))
+    await settle()
+    expect((await stored(repo))!.sets[0].weightKg).toBe(90)
+  })
+
+  it('modelChange_doesNotOverwriteFocusedField', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 12)])] })
+    await user.click(input('weight_s1'))
+    act(() => made.at(-1)!.updateSet('s1', { weightKg: 90 }))
+    expect(made.at(-1)!.getState().workout!.sets[0].weightKg).toBe(90)
+    expect(input('weight_s1')).toHaveValue('80')
+    await user.tab() // blur: the field catches up with the model
+    expect(input('weight_s1')).toHaveValue('90')
+  })
+
+  // ---- undo stays available ----
+
+  it('deleteTwice_undoRestoresBothInOrder', async () => {
+    const user = userEvent.setup()
+    let t = 0
+    const sets = [set('s1', 'bench', 80, 5), set('s2', 'bench', 85, 4), set('s3', 'bench', 90, 3, false)]
+    const repo = await showReady({ workouts: [running(sets)], props: { nowMs: () => t } })
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    t = 1000
+    await user.click(screen.getByTestId('btn_delete_set_s2'))
+    await user.click(screen.getByTestId('btn_undo'))
+    expect(await screen.findByTestId('set_row_s2')).toBeInTheDocument()
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument() // s1 can still be restored
+    await user.click(screen.getByTestId('btn_undo'))
+    expect(await screen.findByTestId('set_row_s1')).toBeInTheDocument()
+    await waitFor(async () => expect((await stored(repo))!.sets).toEqual(sets))
+    expect(screen.queryByTestId('btn_undo')).toBeNull()
+  })
+
+  it('undoSnackbar_reappearsWhileCanUndo', async () => {
+    const user = userEvent.setup()
+    let t = 0
+    await showReady({
+      workouts: [running([set('s1', 'bench', 80, 5), set('s2', 'bench', 85, 4)])],
+      props: { nowMs: () => t, snackbarMs: 40 },
+    })
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    await waitFor(() => expect(screen.queryByTestId('btn_undo')).toBeNull()) // timer expired
+    t = 1000
+    await user.click(screen.getByTestId('btn_delete_set_s2'))
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+    await user.click(screen.getByTestId('btn_undo')) // restores s2, s1 still undoable: shown again
+    expect(await screen.findByTestId('set_row_s2')).toBeInTheDocument()
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+  })
+
+  it('deleteTapWithin400ms_isIgnored', async () => {
+    const user = userEvent.setup()
+    let t = 5000
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5), set('s2', 'bench', 85, 4)])], props: { nowMs: () => t } })
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    t = 5399
+    await user.click(screen.getByTestId('btn_delete_set_s2'))
+    expect(screen.getByTestId('set_row_s2')).toBeInTheDocument()
+    t = 5400
+    await user.click(screen.getByTestId('btn_delete_set_s2'))
+    expect(screen.queryByTestId('set_row_s2')).toBeNull()
+  })
+
+  it('undoSnackbar_hidesWhenExerciseRemovedAfterDelete', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false), set('s2', 'bench', 85, 4, false)])] })
+    await user.click(screen.getByTestId('btn_delete_set_s1'))
+    expect(screen.getByTestId('btn_undo')).toBeInTheDocument()
+    await user.click(screen.getByTestId('btn_remove_exercise_bench')) // controller drops its undo entries
+    await waitFor(() => expect(screen.queryByTestId('btn_undo')).toBeNull())
   })
 })

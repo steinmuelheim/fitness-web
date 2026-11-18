@@ -4,6 +4,7 @@ import { weekdayShort } from '../../domain/dates';
 import type { ExerciseKind, IsoInstant, LocalDate, MuscleGroup } from '../../domain/model';
 import { AddExerciseDialog, Banner, ConfirmDialog, SnackbarHost, useSnackbar } from './parts';
 import { ExerciseList } from './ExerciseList';
+import { InputCommitContext, useInputCommits } from './inputCommits';
 import { useWorkoutController, type UseWorkoutControllerOptions } from './useWorkoutController';
 import './workout.css';
 
@@ -27,15 +28,18 @@ export interface WorkoutScreenProps {
   newId?: () => string;
   /** Snackbar display time. */
   snackbarMs?: number;
+  /** Clock for the accidental-double-tap guard on delete (ms). */
+  nowMs?: () => number;
   /** Test seam. */
   controllerFactory?: UseWorkoutControllerOptions['controllerFactory'];
   /** How long the "closed elsewhere" banner stays before leaving. */
   externalLeaveMs?: number;
 }
 
-export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, externalLeaveMs = 3500, controllerFactory }: WorkoutScreenProps = {}) {
+export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, externalLeaveMs = 3500, controllerFactory, nowMs = Date.now }: WorkoutScreenProps = {}) {
   const { popIfCurrent } = useGuardedNavigate();
-  const { state, controller, initFailed } = useWorkoutController({ now, today, newId, controllerFactory });
+  const commits = useInputCommits();
+  const { state, controller, initFailed } = useWorkoutController({ now, today, newId, controllerFactory, flushInputs: commits.flush });
   const snack = useSnackbar(snackbarMs);
   const nowRef = useRef(now ?? (() => new Date()));
   nowRef.current = now ?? (() => new Date());
@@ -60,9 +64,19 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     return () => off.forEach(f => f());
   }, [controller, snack.show]);
 
-  // the undo snackbar is only a convenience: it goes away when nothing can be undone any more
-  const { hide } = snack;
-  useEffect(() => { if (!state.canUndo) hide('undo'); }, [state.canUndo, hide]);
+  // The undo snackbar is shown whenever something can be undone (fresh timer after each delete/undo) and goes
+  // away when the controller has nothing left to undo.
+  const { hide, show } = snack;
+  const [undoStamp, setUndoStamp] = useState(0);
+  const undoAction = useRef<() => void>(() => undefined);
+  undoAction.current = () => { controller?.undoDeleteSet(); setUndoStamp(n => n + 1); };
+  useEffect(() => {
+    if (!state.canUndo) { hide('undo'); return; }
+    show({
+      key: 'undo', priority: true, message: 'Satz gelöscht',
+      action: { label: 'Rückgängig', testId: 'btn_undo', onAction: () => undoAction.current() },
+    });
+  }, [state.canUndo, undoStamp, hide, show]);
 
   // finished/deleted elsewhere: the saveError banner explains it, then leave
   useEffect(() => {
@@ -74,6 +88,7 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
   const ready = state.status === 'ready';
   const exit = async (action: () => Promise<unknown>) => {
     if (leavingRef.current) return;
+    commits.flush();
     leavingRef.current = true;
     setLeaving(true);
     try {
@@ -85,14 +100,19 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     }
   };
 
-  const onSetDeleted = () => snack.show({
-    key: 'undo', priority: true, message: 'Satz gelöscht',
-    action: { label: 'Rückgängig', testId: 'btn_undo', onAction: () => { controller?.undoDeleteSet(); } },
-  });
+  const lastDelete = useRef(-Infinity);
+  const onDeleteSet = (setId: string) => {
+    const t = nowMs();
+    if (t - lastDelete.current < 400) return; // the next row slides under the finger after a delete
+    lastDelete.current = t;
+    controller?.deleteSet(setId);
+    setUndoStamp(n => n + 1);
+  };
 
   const workout = state.workout;
   return (
-    <main className="workout">
+    <InputCommitContext.Provider value={commits}>
+    <main className="workout" onPointerDownCapture={commits.flush}>
       <header className="workout-header">
         <h1>Training</h1>
         {state.elapsedStartedAt && (
@@ -111,7 +131,7 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
       )}
       {workout && (
         <>
-          <ExerciseList state={state} controller={controller} showUnknown={false} onSetDeleted={onSetDeleted} />
+          <ExerciseList state={state} controller={controller} showUnknown={false} onDeleteSet={onDeleteSet} />
           <button type="button" data-testid="btn_add_exercise" disabled={!ready} onClick={() => setPicker(true)}>+ Übung hinzufügen</button>
         </>
       )}
@@ -137,5 +157,6 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
       )}
       <SnackbarHost current={snack.current} onDismiss={snack.dismiss} />
     </main>
+    </InputCommitContext.Provider>
   );
 }

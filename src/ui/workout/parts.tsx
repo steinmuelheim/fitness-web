@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { InputCommitContext } from './inputCommits';
 import { formatWeight } from '../../domain/dates';
 import { GROUP_META, type Exercise, type ExerciseKind, type LoggedSet } from '../../domain/model';
 import { acceptRepsText, acceptWeightText, lastTimeLine, parseReps, parseWeight } from './prefill';
@@ -14,10 +15,11 @@ export function Banner({ tone, testId, children }: { tone: 'warn' | 'error'; tes
 }
 
 /**
- * A numeric text field with its OWN raw text. Typed text is gated by `accept`; a parsed value is pushed with
- * `onValue`. For done sets an empty/partial text is not pushed (the model keeps its last valid value) and the text
- * re-syncs from the model on blur. The text also re-syncs from the model when the model changes for another reason
- * (undo, init) - but never while the field has focus.
+ * A numeric text field with its OWN raw text. Undone sets push every valid keystroke (partial values are allowed).
+ * Edits of DONE sets are NOT pushed per keystroke (a Backspace would push every prefix): the text is committed
+ * (parsed, only if valid) on blur, Enter and whenever the screen flushes (pointerdown on the page, page hide,
+ * before actions). Empty/partial text at commit is not pushed; when unfocused the text always re-syncs to the model
+ * (undo, init, a rejected value), never while the field has focus.
  */
 function NumberField({ testId, label, placeholder, inputMode, value, done, accept, parse, format, emptyValue, onValue }: {
   testId: string; label: string; placeholder: string; inputMode: 'decimal' | 'numeric';
@@ -28,13 +30,25 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
   onValue: (v: number | null) => void;
 }) {
   const [text, setText] = useState(() => format(value));
+  const [blurTick, setBlurTick] = useState(0);
   const focused = useRef(false);
-  const meaning = (t: string) => parse(t) ?? emptyValue;
+  const dirty = useRef(false);
+  const latest = useRef({ text, parse, onValue });
+  latest.current = { text, parse, onValue };
+  const commits = useContext(InputCommitContext);
+
+  const commit = useCallback(() => {
+    if (!dirty.current) return;
+    dirty.current = false;
+    const v = latest.current.parse(latest.current.text);
+    if (v !== null) latest.current.onValue(v);
+  }, []);
+  useEffect(() => commits?.register(commit), [commits, commit]);
 
   useEffect(() => {
-    if (!focused.current && meaning(text) !== value) setText(format(value));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only model changes re-sync
-  }, [value]);
+    if (!focused.current && text !== format(value)) setText(format(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-sync on model change and on blur only
+  }, [value, blurTick]);
 
   return (
     <input className={`set-input${done ? '' : ' dim'}`} data-testid={testId} aria-label={label} placeholder={placeholder}
@@ -43,13 +57,15 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
         focused.current = true;
         if (typeof e.target.scrollIntoView === 'function') e.target.scrollIntoView({ block: 'center' });
       }}
-      onBlur={() => { focused.current = false; setText(format(value)); }}
+      onBlur={() => { commit(); focused.current = false; setBlurTick(t => t + 1); }}
+      onKeyDown={e => { if (e.key === 'Enter') commit(); }}
       onChange={e => {
         const t = e.target.value;
         if (!accept(t)) return;
         setText(t);
-        const v = parse(t);
-        if (done) { if (v !== null) onValue(v); } else onValue(v ?? emptyValue);
+        latest.current.text = t; // a flush may run before the re-render
+        if (done) { dirty.current = true; return; }
+        onValue(parse(t) ?? emptyValue);
       }} />
   );
 }

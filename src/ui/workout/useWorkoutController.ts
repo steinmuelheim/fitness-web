@@ -12,6 +12,8 @@ export interface UseWorkoutControllerOptions {
   now?: () => Date;
   today?: () => LocalDate;
   newId?: () => string;
+  /** Commits pending field edits (see inputCommits); called before leave(). */
+  flushInputs?: () => void;
   /** Test seam. */
   controllerFactory?: (repo: FitnessRepository, opts: WorkoutControllerOptions) => WorkoutController;
 }
@@ -51,19 +53,24 @@ export function useWorkoutController(opts: UseWorkoutControllerOptions = {}) {
   // Edit mode: closing the tab / page switch is a real exit (best effort; the cleanup is idempotent).
   useEffect(() => {
     if (!controller || workoutId === undefined) return;
-    const onHide = () => { void controller.leave().catch(() => undefined); };
+    const onHide = () => { optsRef.current.flushInputs?.(); void controller.leave().catch(() => undefined); };
     window.addEventListener('pagehide', onHide);
     return () => window.removeEventListener('pagehide', onHide);
   }, [controller, workoutId]);
 
+  const subscribe = useCallback(
+    (cb: () => void) => (controller ? controller.subscribe(cb) : noopSubscribe()),
+    [controller],
+  );
   const state = useSyncExternalStore(
-    controller ? (cb) => controller.subscribe(cb) : noopSubscribe,
+    subscribe,
     () => (controller ? controller.getState() : LOADING),
   );
 
   const pathRef = useRef(pathname);
   pathRef.current = pathname;
   const leaveAndNavigateBack = useCallback(async () => {
+    optsRef.current.flushInputs?.();
     try { await controller?.leave(); } catch { /* closed elsewhere: just go back */ }
     popIfCurrent(pathRef.current);
   }, [controller, popIfCurrent]);

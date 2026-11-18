@@ -1,14 +1,18 @@
 import { useState } from 'react';
+import { useFlushInputs } from './inputCommits';
 import type { WorkoutController, WorkoutState } from './workoutController';
 import { ConfirmDialog, ExerciseCard } from './parts';
 
 const setsText = (n: number) => (n === 1 ? '1 Satz' : `${n} Sätzen`);
 
 /** The cards of a workout incl. the remove-exercise confirmation; shared by the live and the edit screen. */
-export function ExerciseList({ state, controller, showUnknown, onSetDeleted }: {
-  state: WorkoutState; controller: WorkoutController | null; showUnknown: boolean; onSetDeleted: () => void;
+export function ExerciseList({ state, controller, showUnknown, onDeleteSet }: {
+  state: WorkoutState; controller: WorkoutController | null; showUnknown: boolean;
+  /** Deletes the set (the screen may ignore accidental double taps) and offers undo. */
+  onDeleteSet: (setId: string) => void;
 }) {
   const [confirm, setConfirm] = useState<string | null>(null);
+  const flush = useFlushInputs();
   const workout = state.workout;
   if (!workout || !controller) return null;
 
@@ -22,11 +26,11 @@ export function ExerciseList({ state, controller, showUnknown, onSetDeleted }: {
         return (
           <ExerciseCard key={id} exerciseId={id} exercise={exercise}
             sets={workout.sets.filter(s => s.exerciseId === id)} lastTime={state.lastTime[id] ?? []}
-            onAddSet={() => controller.addSet(id)}
-            onRemove={() => { if (controller.removeExercise(id) === 'needsConfirmation') setConfirm(id); }}
+            onAddSet={() => { flush(); controller.addSet(id); }}
+            onRemove={() => { flush(); if (controller.removeExercise(id) === 'needsConfirmation') setConfirm(id); }}
             onUpdateSet={(setId, patch) => controller.updateSet(setId, patch)}
-            onToggleSet={setId => controller.toggleDone(setId)}
-            onDeleteSet={setId => { controller.deleteSet(setId); onSetDeleted(); }} />
+            onToggleSet={setId => { flush(); controller.toggleDone(setId); }}
+            onDeleteSet={setId => { flush(); onDeleteSet(setId); }} />
         );
       })}
       {confirm !== null && (

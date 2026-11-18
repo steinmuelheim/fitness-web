@@ -8,9 +8,9 @@ const css = read('workout.css')
 
 const rule = (selector: string) => {
   const esc = selector.replace(/[.]/g, '\\.')
-  const m = new RegExp(`(?:^|\\n|,\\s*)${esc}[^{]*\\{([^}]*)\\}`).exec(css)
-  if (!m) throw new Error('missing rule ' + selector)
-  return m[1]
+  const all = [...css.matchAll(new RegExp(`(?:^|\\n|,\\s*)${esc}[^{]*\\{([^}]*)\\}`, 'g'))]
+  if (all.length === 0) throw new Error('missing rule ' + selector)
+  return all.map((m) => m[1]).join(';')
 }
 const px = (decls: string, prop: string) => {
   const m = new RegExp(`(?:^|[;\\s])${prop}:\\s*(\\d+)px`).exec(decls)
@@ -41,6 +41,12 @@ describe('workout.css', () => {
     }
     expect(px(rule('.set-input'), 'min-height')).toBeGreaterThanOrEqual(48)
     expect(px(rule('.set-actions'), 'gap')).toBeGreaterThanOrEqual(12)
+  })
+
+  it('touchAction_manipulationOnButtons', () => {
+    const m = /([^{}]*)\{[^}]*touch-action:\s*manipulation[^}]*\}/.exec(css)
+    expect(m).not.toBeNull()
+    for (const sel of ['.set-done', '.set-delete', '.workout-actions button']) expect(m![1]).toContain(sel)
   })
 
   it('contrast_newColors', () => {

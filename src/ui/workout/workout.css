@@ -42,6 +42,7 @@
 }
 .set-input.dim { color: var(--text-muted); }
 .set-actions { display: flex; gap: 12px; flex: none; }
+.set-done, .set-delete, .workout-actions button, .text-btn, .snackbar-action, .set-input { touch-action: manipulation; }
 .set-done, .set-delete { min-width: 48px; min-height: 48px; width: 48px; height: 48px; padding: 0; font-size: 1.3rem; }
 .set-done { color: var(--text-muted); }
 .set-done.on { background: var(--wk-done-bg); color: var(--wk-done-text); border-color: var(--wk-done-bg); font-weight: 700; }
