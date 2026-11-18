@@ -30,3 +30,11 @@
 .exercises-empty { color: var(--text-muted); text-align: center; margin: 32px 0; }
 .field-error { color: #ffb4b4; margin: 0; font-size: 0.9rem; }
 .field-hint { color: var(--text-muted); margin: 0; font-size: 0.9rem; }
+
+.settings { --data-ok-bg: #16361f; --data-ok-text: #c8f0d0; }
+.data-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.data-btn { min-height: 48px; padding: 0 16px; touch-action: manipulation; }
+.data-result { margin: 8px 0 0; padding: 12px; border-radius: 8px; background: var(--data-ok-bg); color: var(--data-ok-text); overflow-wrap: anywhere; }
+.settings .banner { margin: 8px 0 0; overflow-wrap: anywhere; }
+.data-dialog-actions button { min-height: 48px; padding: 0 16px; touch-action: manipulation; }
+.data-dialog-actions .danger { border-color: #ffb4b4; }

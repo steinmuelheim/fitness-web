@@ -1,6 +1,7 @@
 import { ROUTES, useGuardedNavigate } from '../../app/nav';
 import { GROUP_META, MUSCLE_GROUPS, SECTION_LABEL, type Section } from '../../domain/model';
 import { Banner } from '../workout/parts';
+import { DataSection } from './DataSection';
 import { Stepper } from './Stepper';
 import { GOAL_BOUNDS, MIN_SETS_BOUNDS, PAUSE_BOUNDS, REST_DAYS_BOUNDS, useSettingsScreen } from './useSettings';
 import './settings.css';
@@ -59,9 +60,10 @@ export default function SettingsScreen() {
             <h2 id="h_exercises">Übungen</h2>
             <button type="button" className="settings-entry" data-testid="btn_exercises" onClick={() => go(ROUTES.exerciseManager)}>Übungen verwalten</button>
           </section>
-          {/* Task 17b fills the two sections below (export/import: btn_export, btn_import; GitHub sync). */}
+          {/* section_sync is filled by Task 17b-2 (GitHub sync). */}
           <section className="settings-section" data-testid="section_data" aria-labelledby="h_data">
             <h2 id="h_data">Daten sichern</h2>
+            <DataSection />
           </section>
           <section className="settings-section" data-testid="section_sync" aria-labelledby="h_sync">
             <h2 id="h_sync">Synchronisation</h2>
