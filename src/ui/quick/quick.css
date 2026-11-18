@@ -1,0 +1,26 @@
+.quick {
+  padding: 12px 12px 120px;
+  max-width: 720px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.quick h1 { font-size: 1.5rem; margin: 0; }
+.quick-form { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.quick .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.quick .field input { width: 100%; max-width: 100%; padding: 0 12px; min-height: 48px; }
+.quick-section { min-width: 0; }
+.quick-section h2 { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin: 0 0 8px; }
+.quick-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.quick-chip {
+  min-width: 48px; min-height: 48px; padding: 0 16px; border-radius: 24px;
+  background: var(--surface); color: var(--text); border: 1px solid #555;
+  touch-action: manipulation;
+}
+.quick-chip[aria-pressed='true'] { background: var(--accent); color: #0b1a26; border-color: var(--accent); font-weight: 700; }
+.quick-actions { display: flex; gap: 12px; justify-content: flex-end; flex-wrap: wrap; }
+.quick-actions button { min-height: 48px; min-width: 48px; padding: 0 20px; touch-action: manipulation; }
+.quick-actions .primary { background: var(--accent); color: #0b1a26; border-color: var(--accent); font-weight: 700; }
+.quick button:disabled, .quick input:disabled { opacity: 0.5; }
+.quick .banner { padding: 12px; border-radius: 8px; font-weight: 600; background: #4d1a1a; color: #ffd0d0; }
