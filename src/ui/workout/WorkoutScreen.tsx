@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ROUTES, useGuardedNavigate } from '../../app/nav';
 import { weekdayShort } from '../../domain/dates';
-import type { ExerciseKind, IsoInstant, LocalDate, MuscleGroup } from '../../domain/model';
-import { AddExerciseDialog, Banner, ConfirmDialog, SnackbarHost, useSnackbar } from './parts';
-import { ExerciseList } from './ExerciseList';
-import { InputCommitContext, useInputCommits } from './inputCommits';
+import type { IsoInstant, LocalDate } from '../../domain/model';
+import { Banner, ConfirmDialog } from './parts';
+import { WorkoutEditorShell } from './WorkoutEditorShell';
+import { useInputCommits } from './inputCommits';
 import { useWorkoutController, type UseWorkoutControllerOptions } from './useWorkoutController';
 import './workout.css';
 
@@ -40,11 +40,9 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
   const { popIfCurrent } = useGuardedNavigate();
   const commits = useInputCommits();
   const { state, controller, initFailed } = useWorkoutController({ now, today, newId, controllerFactory, flushInputs: commits.flush });
-  const snack = useSnackbar(snackbarMs);
   const nowRef = useRef(now ?? (() => new Date()));
   nowRef.current = now ?? (() => new Date());
   const [clock, setClock] = useState(() => nowRef.current());
-  const [picker, setPicker] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const leavingRef = useRef(false);
@@ -54,29 +52,6 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     const t = setInterval(() => { setClock(nowRef.current()); controller?.refresh(); }, CLOCK_MS);
     return () => clearInterval(t);
   }, [controller]);
-
-  useEffect(() => {
-    if (!controller) return;
-    const off = [
-      controller.events.onRecordHint(m => snack.show({ message: m })),
-      controller.events.onTickRejected(m => snack.show({ message: m })),
-    ];
-    return () => off.forEach(f => f());
-  }, [controller, snack.show]);
-
-  // The undo snackbar is shown whenever something can be undone (fresh timer after each delete/undo) and goes
-  // away when the controller has nothing left to undo.
-  const { hide, show } = snack;
-  const [undoStamp, setUndoStamp] = useState(0);
-  const undoAction = useRef<() => void>(() => undefined);
-  undoAction.current = () => { controller?.undoDeleteSet(); setUndoStamp(n => n + 1); };
-  useEffect(() => {
-    if (!state.canUndo) { hide('undo'); return; }
-    show({
-      key: 'undo', priority: true, message: 'Satz gelöscht',
-      action: { label: 'Rückgängig', testId: 'btn_undo', onAction: () => undoAction.current() },
-    });
-  }, [state.canUndo, undoStamp, hide, show]);
 
   // finished/deleted elsewhere: the saveError banner explains it, then leave
   useEffect(() => {
@@ -100,25 +75,8 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     }
   };
 
-  // iOS does not blur an input when a button is tapped: flush on control taps only (not on scroll touches or
-  // taps into the focused field).
-  const onPointerDown = (e: PointerEvent<HTMLElement>) => {
-    if ((e.target as Element).closest?.('button, [role="button"], a, summary, label')) commits.flush();
-  };
-
-  const lastDelete = useRef(-Infinity);
-  const onDeleteSet = (setId: string) => {
-    const t = nowMs();
-    if (t - lastDelete.current < 400) return; // the next row slides under the finger after a delete
-    lastDelete.current = t;
-    controller?.deleteSet(setId);
-    setUndoStamp(n => n + 1);
-  };
-
-  const workout = state.workout;
-  return (
-    <InputCommitContext.Provider value={commits}>
-    <main className="workout" onPointerDownCapture={onPointerDown}>
+  const header = (
+    <>
       <header className="workout-header">
         <h1>Training</h1>
         {state.elapsedStartedAt && (
@@ -135,12 +93,10 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
           <button type="button" data-testid="btn_back" onClick={() => popIfCurrent(ROUTES.workout)}>Zurück</button>
         </div>
       )}
-      {workout && (
-        <>
-          <ExerciseList state={state} controller={controller} showUnknown={false} onDeleteSet={onDeleteSet} />
-          <button type="button" data-testid="btn_add_exercise" disabled={!ready} onClick={() => setPicker(true)}>+ Übung hinzufügen</button>
-        </>
-      )}
+    </>
+  );
+  const footer = (
+    <>
       {state.status !== 'notFound' && !initFailed && (
         <div className="workout-actions">
           <button type="button" className="primary" data-testid="btn_finish" disabled={!ready || leaving}
@@ -149,20 +105,16 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
             onClick={() => setConfirmDiscard(true)}>Training verwerfen</button>
         </div>
       )}
-      {picker && controller && (
-        <AddExerciseDialog exercises={[...state.exercises.values()]} inWorkout={workout?.exerciseOrder ?? []}
-          onClose={() => setPicker(false)}
-          onPick={id => { controller.addExercise(id); setPicker(false); }}
-          onCreate={async (name: string, group: MuscleGroup, kind: ExerciseKind) => (await controller.createExercise(name, group, kind)) !== null} />
-      )}
       {confirmDiscard && (
         <ConfirmDialog title="Training wirklich verwerfen?" message="Alle Sätze dieses Trainings gehen verloren."
           confirmLabel="Verwerfen" confirmTestId="btn_discard_confirm"
           onCancel={() => setConfirmDiscard(false)}
           onConfirm={() => { setConfirmDiscard(false); void exit(() => controller!.discard()); }} />
       )}
-      <SnackbarHost current={snack.current} onDismiss={snack.dismiss} />
-    </main>
-    </InputCommitContext.Provider>
+    </>
+  );
+  return (
+    <WorkoutEditorShell commits={commits} state={state} controller={controller} showUnknown={false}
+      header={header} footer={footer} snackbarMs={snackbarMs} nowMs={nowMs} />
   );
 }
