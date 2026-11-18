@@ -1,0 +1,314 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Dexie from 'dexie';
+import { defaultSettings, EPOCH, MUSCLE_GROUPS, type Exercise, type LoggedSet, type Settings, type Workout } from '../domain/model';
+import { starterExercises } from '../domain/starterExercises';
+import { FitnessDb } from './db';
+import { FitnessRepository } from './repository';
+
+let counter = 0;
+let dbName = '';
+let db: FitnessDb;
+let repo: FitnessRepository;
+const opened: FitnessDb[] = [];
+const NOW = new Date('2026-11-18T09:00:00.000Z');
+const NOW_ISO = NOW.toISOString();
+
+const open = (name = dbName) => { const d = new FitnessDb(name); opened.push(d); return d; };
+
+beforeEach(() => {
+  dbName = `test-${++counter}-${Math.random().toString(36).slice(2)}`;
+  db = open();
+  repo = new FitnessRepository(db, () => NOW);
+});
+afterEach(async () => {
+  for (const d of opened.splice(0)) d.close();
+  await Dexie.delete(dbName);
+});
+
+const bench: Exercise = { id: 'e1', name: 'Bankdruecken', group: 'CHEST', kind: 'WEIGHT_REPS', archived: false, updatedAt: EPOCH };
+const pull: Exercise = { id: 'e2', name: 'Klimmzug', group: 'BACK', kind: 'REPS_ONLY', archived: false, updatedAt: EPOCH };
+const t0 = '2026-11-10T10:00:00.000Z';
+const t1 = '2026-11-10T11:00:00.000Z';
+
+const workout = (id: string, o: Partial<Workout> = {}): Workout => ({
+  id, date: '2026-11-10', startedAt: t0, finishedAt: t1, exerciseOrder: ['e2', 'e1'],
+  sets: [
+    { id: `${id}-s1`, exerciseId: 'e2', weightKg: null, reps: 8, done: true },
+    { id: `${id}-s2`, exerciseId: 'e1', weightKg: 60.5, reps: 5, done: true },
+    { id: `${id}-s3`, exerciseId: 'e1', weightKg: 62.5, reps: 3, done: false },
+  ] satisfies LoggedSet[],
+  quick: null, updatedAt: NOW_ISO, ...o,
+});
+
+const flush = () => new Promise<void>(r => setTimeout(r, 0)); // macrotask turn, not a sleep for time
+async function waitFor(cond: () => boolean) {
+  for (let i = 0; i < 500 && !cond(); i++) await flush();
+  expect(cond()).toBe(true);
+}
+
+describe('repository', () => {
+  it('savedWorkout_roundTripsWithSetsAndOrder', async () => {
+    await repo.saveExercise(bench); await repo.saveExercise(pull);
+    const w = workout('w1');
+    await repo.saveWorkout(w);
+    expect(await repo.workoutsNow()).toEqual([w]);
+  });
+
+  it('runningWorkout_returnsOnlyUnfinished', async () => {
+    expect(await repo.runningWorkout()).toBeNull();
+    await repo.saveWorkout(workout('done'));
+    expect(await repo.runningWorkout()).toBeNull();
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    expect((await repo.runningWorkout())?.id).toBe('run');
+  });
+
+  it('runningWorkout_newestUnfinishedWins', async () => {
+    await repo.saveWorkout(workout('a', { finishedAt: null, sets: [] }));
+    await repo.saveWorkout(workout('b', { finishedAt: null, sets: [], startedAt: '2026-11-10T10:01:00.000Z' }));
+    expect((await repo.runningWorkout())?.id).toBe('b');
+  });
+
+  it('archivedExercise_keptWithHistory', async () => {
+    await repo.saveExercise(bench); await repo.saveExercise(pull);
+    await repo.saveWorkout(workout('w1'));
+    await repo.archiveExercise('e1');
+    const ex = (await repo.exercisesNow()).find(e => e.id === 'e1');
+    expect(ex?.archived).toBe(true);
+    expect(ex?.updatedAt).toBe(NOW_ISO);
+    expect((await repo.workoutsNow())[0].sets).toHaveLength(3);
+  });
+
+  it('deleteWorkout_removesItsSets', async () => {
+    await repo.saveWorkout(workout('w1'));
+    await repo.deleteWorkout('w1');
+    expect(await repo.workoutsNow()).toEqual([]);
+    expect(await db.workouts.count()).toBe(0);
+  });
+
+  it('settings_defaultWhenEmpty', async () => {
+    expect(await repo.settingsNow()).toEqual(defaultSettings());
+    const s: Settings = {
+      groups: Object.fromEntries(MUSCLE_GROUPS.map(g => [g, { goalPerWeek: 3, minPauseDays: 2 }])) as Settings['groups'],
+      minSetsPerDay: 5, minRestDaysPerWeek: 2, updatedAt: EPOCH,
+    };
+    await repo.saveSettings(s);
+    expect(await repo.settingsNow()).toEqual({ ...s, updatedAt: NOW_ISO });
+  });
+
+  it('quickEntry_roundTripsGroupsAndNote', async () => {
+    const q = workout('q1', { date: '2026-11-09', exerciseOrder: [], sets: [], quick: { groups: ['CHEST', 'ABS'], note: 'Gym woanders' } });
+    const q2 = workout('q2', { exerciseOrder: [], sets: [], quick: { groups: ['LEGS'], note: null } });
+    const q3 = workout('q3', { exerciseOrder: [], sets: [], quick: { groups: [], note: 'n' } });
+    for (const w of [q, q2, q3]) await repo.saveWorkout(w);
+    const all = Object.fromEntries((await repo.workoutsNow()).map(w => [w.id, w]));
+    expect(all.q1).toEqual(q); expect(all.q2).toEqual(q2); expect(all.q3).toEqual(q3);
+  });
+
+  it('saveWorkout_twice_replacesSets', async () => {
+    await repo.saveWorkout(workout('w1'));
+    const fewer = workout('w1', { sets: [{ id: 's9', exerciseId: 'e1', weightKg: 70, reps: 4, done: true }], exerciseOrder: ['e1'] });
+    await repo.saveWorkout(fewer);
+    expect(await repo.workoutsNow()).toEqual([fewer]);
+  });
+
+  it('saveWorkout_setsUpdatedAt', async () => {
+    await repo.saveWorkout(workout('w1', { updatedAt: EPOCH }));
+    expect((await repo.workoutsNow())[0].updatedAt).toBe(NOW_ISO);
+  });
+
+  it('saveExercise_andSaveExercises_setUpdatedAt', async () => {
+    await repo.saveExercise(bench);
+    await repo.saveExercises([pull]);
+    expect((await repo.exercisesNow()).map(e => e.updatedAt)).toEqual([NOW_ISO, NOW_ISO]);
+  });
+
+  it('replaceAll_wipesAndRewrites', async () => {
+    await repo.saveExercise(bench); await repo.saveWorkout(workout('old', { sets: [] }));
+    await repo.deleteWorkout('old');
+    await repo.saveWorkout(workout('old2', { sets: [] }));
+    await repo.setSecret('token', 'abc');
+    const w = workout('new');
+    const s = { ...defaultSettings(), minSetsPerDay: 7 };
+    const tomb = { kind: 'workout' as const, id: 'gone', deletedAt: t1 };
+    await repo.replaceAll({ exercises: [bench, pull], workouts: [w], settings: s, tombstones: [tomb] });
+    expect(await repo.workoutsNow()).toEqual([w]);
+    expect(await repo.exercisesNow()).toHaveLength(2);
+    expect(await repo.settingsNow()).toEqual(s); // taken over verbatim
+    expect(await db.tombstones.toArray()).toEqual([tomb]);
+    expect(await repo.getSecret('token')).toBe('abc');
+  });
+
+  it('replaceAll_rollsBackOnFailure', async () => {
+    await repo.saveExercise(bench);
+    await repo.saveWorkout(workout('keep'));
+    const bad = { ...workout('bad'), boom: () => 1 } as unknown as Workout; // not structured-cloneable
+    await expect(repo.replaceAll({
+      exercises: [pull], workouts: [workout('ok'), bad], settings: defaultSettings(), tombstones: [],
+    })).rejects.toBeTruthy();
+    expect((await repo.exercisesNow()).map(e => e.id)).toEqual(['e1']);
+    expect((await repo.workoutsNow()).map(w => w.id)).toEqual(['keep']);
+  });
+
+  it('deleteFinishedWorkout_writesTombstone', async () => {
+    await repo.saveWorkout(workout('w1'));
+    await repo.deleteWorkout('w1');
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'w1', deletedAt: NOW_ISO }]);
+  });
+
+  it('deleteRunningWorkout_writesNoTombstone', async () => {
+    await repo.saveWorkout(workout('w1', { finishedAt: null }));
+    await repo.deleteWorkout('w1');
+    expect(await repo.workoutsNow()).toEqual([]);
+    expect(await db.tombstones.count()).toBe(0);
+  });
+});
+
+describe('lenient reading', () => {
+  it('settings_unknownAndMalformedEntriesAreSkipped', async () => {
+    await db.settings.put({
+      id: 1, minSetsPerDay: 4, minRestDaysPerWeek: 2, updatedAt: EPOCH,
+      groups: { CHEST: { goalPerWeek: 5, minPauseDays: 3 }, NOPE: { goalPerWeek: 1, minPauseDays: 1 }, BACK: { goalPerWeek: 'x' } },
+    } as never);
+    const s = await repo.settingsNow();
+    expect(s.groups.CHEST).toEqual({ goalPerWeek: 5, minPauseDays: 3 });
+    expect(s.groups.BACK).toEqual(defaultSettings().groups.BACK);
+    expect(s.minSetsPerDay).toBe(4);
+    expect(Object.keys(s.groups).sort()).toEqual([...MUSCLE_GROUPS].sort());
+  });
+
+  it('quickEntry_unknownGroupDropped', async () => {
+    await db.workouts.put({ ...workout('q1'), quick: { groups: ['CHEST', 'GONE', 'ABS'], note: null } } as never);
+    expect((await repo.workoutsNow())[0].quick?.groups).toEqual(['CHEST', 'ABS']);
+  });
+
+  it('exercise_unknownGroupAndKindFallBack', async () => {
+    await db.exercises.put({ ...bench, id: 'x', group: 'GONE', kind: 'WEIRD' } as never);
+    const e = (await repo.exercisesNow())[0];
+    expect(e.group).toBe('CHEST');
+    expect(e.kind).toBe('WEIGHT_REPS');
+  });
+});
+
+describe('seedIfEmpty', () => {
+  it('seedIfEmpty_seedsOnlyWhenEmpty_andKeepsEpoch', async () => {
+    await repo.seedIfEmpty();
+    expect(await repo.exerciseCount()).toBe(starterExercises.length);
+    expect((await repo.exercisesNow()).every(e => e.updatedAt === EPOCH)).toBe(true);
+  });
+
+  it('seedIfEmpty_notWhenNotEmpty', async () => {
+    await repo.saveExercise(bench);
+    await repo.seedIfEmpty();
+    expect(await repo.exerciseCount()).toBe(1);
+  });
+
+  it('seedIfEmpty_idempotent', async () => {
+    await repo.seedIfEmpty(); await repo.seedIfEmpty();
+    expect(await repo.exerciseCount()).toBe(starterExercises.length);
+  });
+
+  it('seedIfEmpty_countsArchived', async () => {
+    await repo.saveExercise({ ...bench, archived: true });
+    await repo.seedIfEmpty();
+    expect(await repo.exerciseCount()).toBe(1);
+  });
+
+  it('seedIfEmpty_doesNotMutateStarterExercises', async () => {
+    const before = JSON.stringify(starterExercises);
+    await repo.seedIfEmpty();
+    await repo.archiveExercise(starterExercises[0].id);
+    await repo.saveExercises([{ ...starterExercises[1], name: 'x' }]);
+    expect(JSON.stringify(starterExercises)).toBe(before);
+    expect(starterExercises.every(e => e.updatedAt === EPOCH && !e.archived)).toBe(true);
+  });
+
+  it('seedIfEmpty_concurrentAcrossInstances_seedsOnce', async () => {
+    const repo2 = new FitnessRepository(open(), () => NOW);
+    await Promise.all([repo.seedIfEmpty(), repo2.seedIfEmpty(), repo.seedIfEmpty()]);
+    expect(await repo.exerciseCount()).toBe(starterExercises.length);
+  });
+
+  it('seedIfEmpty_isAtomic', async () => {
+    const spy = vi.spyOn(db.exercises, 'bulkPut').mockImplementation((async (items: Exercise[]) => {
+      await db.exercises.put(items[0]); // partial write, then fail
+      throw new Error('boom');
+    }) as never);
+    await expect(repo.seedIfEmpty()).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await repo.exerciseCount()).toBe(0);
+  });
+});
+
+describe('runningOrCreate', () => {
+  it('runningOrCreate_20concurrentCalls_createsExactlyOne', async () => {
+    let n = 0;
+    const results = await Promise.all(Array.from({ length: 20 }, () =>
+      repo.runningOrCreate(() => workout(`new-${n++}`, { finishedAt: null, sets: [] }))));
+    expect(await db.workouts.count()).toBe(1);
+    expect(new Set(results.map(r => r.id)).size).toBe(1);
+  });
+
+  it('runningOrCreate_acrossTwoRepositoryInstances_oneWorkout', async () => {
+    const repo2 = new FitnessRepository(open(), () => NOW);
+    let n = 0;
+    const mk = (p: string) => () => workout(`${p}-${n++}`, { finishedAt: null, sets: [] });
+    const calls: Promise<Workout>[] = [];
+    for (let i = 0; i < 10; i++) { calls.push(repo.runningOrCreate(mk('a'))); calls.push(repo2.runningOrCreate(mk('b'))); }
+    const results = await Promise.all(calls);
+    expect(await db.workouts.count()).toBe(1);
+    expect(new Set(results.map(r => r.id)).size).toBe(1);
+  });
+
+  it('runningOrCreate_returnsExistingRunning', async () => {
+    await repo.saveWorkout(workout('r', { finishedAt: null }));
+    const w = await repo.runningOrCreate(() => workout('other', { finishedAt: null }));
+    expect(w.id).toBe('r');
+    expect(await db.workouts.count()).toBe(1);
+  });
+});
+
+describe('observe', () => {
+  it('observeWorkouts_emitsOnChange_andUnsubscribes', async () => {
+    const seen: number[] = [];
+    const unsub = repo.observeWorkouts(ws => seen.push(ws.length));
+    await waitFor(() => seen.length >= 1);
+    expect(seen.at(-1)).toBe(0);
+    await repo.saveWorkout(workout('w1'));
+    await waitFor(() => seen.at(-1) === 1);
+    unsub();
+    const count = seen.length;
+    await repo.saveWorkout(workout('w2'));
+    for (let i = 0; i < 20; i++) await flush();
+    expect(seen.length).toBe(count);
+  });
+
+  it('observeExercises_observeSettings_observeTombstones_emit', async () => {
+    const ex: Exercise[][] = []; const st: Settings[] = []; const tb: number[] = [];
+    const u = [
+      repo.observeExercises(e => ex.push(e)), repo.observeSettings(s => st.push(s)), repo.observeTombstones(t => tb.push(t.length)),
+    ];
+    await waitFor(() => ex.length > 0 && st.length > 0 && tb.length > 0);
+    await repo.saveExercise(bench);
+    await repo.saveSettings(defaultSettings());
+    await repo.saveWorkout(workout('w'));
+    await repo.deleteWorkout('w');
+    await waitFor(() => ex.at(-1)?.length === 1 && st.at(-1)?.updatedAt === NOW_ISO && tb.at(-1) === 1);
+    u.forEach(f => f());
+  });
+});
+
+describe('secrets', () => {
+  it('secrets_roundTrip_andNotInWorkoutsOrReplaceAll', async () => {
+    expect(await repo.getSecret('pat')).toBeNull();
+    await repo.setSecret('pat', 'ghp_x');
+    expect(await repo.getSecret('pat')).toBe('ghp_x');
+    expect(await repo.workoutsNow()).toEqual([]);
+    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    expect(await repo.getSecret('pat')).toBe('ghp_x');
+    await db.meta.put({ key: 'm', value: 'v' });
+    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    expect((await db.meta.get('m'))?.value).toBe('v');
+    await repo.setSecret('pat', null);
+    expect(await repo.getSecret('pat')).toBeNull();
+  });
+});
