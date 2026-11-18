@@ -18,14 +18,48 @@ const roundTo = (v: number, decimals: number) => {
   return r === 0 ? 0 : r; // normalises -0
 };
 
-/** Three ticks: lo, middle, hi; rounded to one decimal, or finer only if that is needed to keep them distinct. */
-export function yAxisTicks(lo: number, hi: number): number[] {
+const STEP_MULTIPLIERS = [1, 2, 2.5, 5];
+const EPS = 1e-9;
+const clean = (v: number) => { const r = Math.round(v * 1e9) / 1e9; return r === 0 ? 0 : r; };
+
+/** Three "nice" multiples of a step in {1,2,2.5,5}x10^k inside [lo, hi], or null if no step yields exactly three. */
+function niceTicks(lo: number, hi: number, integerOnly: boolean): number[] | null {
+  for (let k = -6; k <= 9; k++) {
+    for (const m of STEP_MULTIPLIERS) {
+      const s = m * 10 ** k;
+      if (integerOnly && (!Number.isInteger(clean(s)) || s < 1)) continue;
+      const first = Math.ceil(lo / s - EPS);
+      const last = Math.floor(hi / s + EPS);
+      const count = last - first + 1;
+      if (count > 3) continue; // steps ascend, so the first step with <= 3 multiples decides
+      return count === 3 ? [first, first + 1, first + 2].map((i) => clean(i * s)) : null;
+    }
+  }
+  return null;
+}
+
+function fallbackTicks(lo: number, hi: number, integerOnly: boolean): number[] {
   const raw = [lo, (lo + hi) / 2, hi];
+  if (integerOnly) {
+    const t = [Math.ceil(lo - EPS), Math.round(raw[1]), Math.floor(hi + EPS)].map((v) => clean(Math.max(0, v)));
+    if (t[0] < t[1] && t[1] < t[2]) return t;
+    const base = Math.max(0, Math.floor(lo));
+    return [base, base + 1, base + 2];
+  }
   for (const decimals of [1, 2, 3, 4, 6, 9]) {
     const t = raw.map((v) => roundTo(v, decimals));
     if (t[0] < t[1] && t[1] < t[2]) return t;
   }
   return raw.map((v) => (v === 0 ? 0 : v));
+}
+
+/**
+ * Exactly three distinct, strictly increasing ticks: nice multiples of {1,2,2.5,5}x10^k inside [lo, hi]
+ * (integers only for `integerOnly`); if no such triple exists, lo/mid/hi rounded (1 decimal, finer if needed).
+ */
+export function yAxisTicks(lo: number, hi: number, opts: { integerOnly?: boolean } = {}): number[] {
+  const integerOnly = opts.integerOnly === true;
+  return niceTicks(lo, hi, integerOnly) ?? fallbackTicks(lo, hi, integerOnly);
 }
 
 /** SVG y of a value inside the range, clamped to the plot area (so rounded ticks never leave it). */

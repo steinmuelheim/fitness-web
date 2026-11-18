@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RepoProvider } from '../../app/RepoContext'
 import { FitnessDb } from '../../data/db'
 import { FitnessRepository } from '../../data/repository'
@@ -25,10 +25,11 @@ function session(ex: string, day: number, weightKg: number | null, reps = 1, fin
 }
 const benchSessions = (...w: number[]) => w.map((kg, i) => session('bench', i + 1, kg))
 
-async function show(exercises: Exercise[], workouts: Workout[], id = 'bench') {
+async function show(exercises: Exercise[], workouts: Workout[], id = 'bench', prep?: (repo: FitnessRepository) => void) {
   const repo = new FitnessRepository(new FitnessDb('hist-' + Math.random()))
   await repo.saveExercises(exercises)
   for (const w of workouts) await repo.saveWorkout(w)
+  prep?.(repo)
   render(
     <RepoProvider repository={repo}>
       <MemoryRouter initialEntries={['/', '/verlauf/' + id]} initialIndex={1}>
@@ -140,10 +141,31 @@ describe('ExerciseHistoryScreen', () => {
     expect(chart.getAttribute('viewBox')).toBeTruthy()
   })
 
-  it('yLabels_areThreeRoundedTicks', async () => {
+  it('yLabels_areThreeNiceTicks', async () => {
     await show([bench], benchSessions(80, 92.5))
     const chart = await screen.findByTestId('history_chart')
-    expect([...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent)).toEqual(['79,4', '86,3', '93,1'])
+    expect([...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent)).toEqual(['80', '85', '90'])
+  })
+
+  it('yLabels_repsOnly_niceIntegers_20to25', async () => {
+    await show([pullups], [session('pull', 1, null, 20), session('pull', 2, null, 25)], 'pull')
+    const chart = await screen.findByTestId('history_chart')
+    expect([...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent)).toEqual(['20', '22', '24'])
+  })
+
+  it('yLabels_repsOnly_areIntegers', async () => {
+    await show([pullups], [session('pull', 1, null, 3), session('pull', 2, null, 4)], 'pull')
+    const chart = await screen.findByTestId('history_chart')
+    const labels = [...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent!)
+    expect(labels).toEqual(['2', '3', '4']) // 0,5 steps would be nicer but reps are whole numbers
+  })
+
+  it('historyError_whenObserverFailsBeforeFirstLoad', async () => {
+    await show([bench], [], 'bench', repo => {
+      vi.spyOn(repo, 'observeExercises').mockImplementation((_cb, onError) => { queueMicrotask(() => onError?.(new Error('boom'))); return () => {} })
+    })
+    expect(await screen.findByTestId('history_error')).toHaveTextContent('Verlauf konnte nicht geladen werden.')
+    expect(has('history_title')).toBe(false)
   })
 
   it('archivedExercise_stillShowsHistory', async () => {
@@ -228,6 +250,11 @@ describe('ExerciseHistoryScreen', () => {
     expect(ratio(colorOf('.chart-point', 'fill'), bg)).toBeGreaterThanOrEqual(3)
     expect(ratio(colorOf('.chart-ylabel', 'fill'), bg)).toBeGreaterThanOrEqual(4.5)
     expect(ratio(colorOf('.chart-xlabel', 'fill'), bg)).toBeGreaterThanOrEqual(4.5)
+    const chipOn = rule('.hist-chip\\[aria-pressed=\'true\'\]')
+    expect(chipOn).toContain('var(--on-accent)')
+    expect(ratio(themeVar('--on-accent'), themeVar('--accent'))).toBeGreaterThanOrEqual(4.5)
+    expect(ratio(themeVar('--text'), bg)).toBeGreaterThanOrEqual(4.5) // unpressed chip: inherited text on --surface
+    expect(Number(/\.chart-ylabel\s*\{[^}]*font-size:\s*([\d.]+)px/.exec(css)![1])).toBeGreaterThanOrEqual(12)
     const page = themeVar('--bg')
     expect(ratio(colorOf('.hist-hint-warn', 'color'), page)).toBeGreaterThanOrEqual(4.5)
     expect(ratio(colorOf('.hist-hint-best', 'color'), page)).toBeGreaterThanOrEqual(4.5)

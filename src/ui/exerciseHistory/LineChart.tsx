@@ -1,6 +1,7 @@
 import type { LocalDate } from '../../domain/model';
 import { chartCoordinates, yAxisRange, yAxisTicks, yPosition, type ChartPadding } from './chartMath';
-import { formatAxisDate, formatValue } from './useExerciseHistory';
+import { formatWeight } from '../../domain/dates';
+import { formatAxisDate } from './useExerciseHistory';
 import './history-chart.css';
 
 const W = 320;
@@ -11,12 +12,13 @@ export interface LineChartProps {
   values: number[];
   dates: LocalDate[];
   description: string;
+  integerOnly?: boolean;
 }
 
-export function LineChart({ values, dates, description }: LineChartProps) {
+export function LineChart({ values, dates, description, integerOnly = false }: LineChartProps) {
   const pts = chartCoordinates(values, W, H, PAD);
   const { lo, hi } = yAxisRange(values);
-  const ticks = yAxisTicks(lo, hi);
+  const ticks = yAxisTicks(lo, hi, { integerOnly });
   const labelY = H - PAD.b + 16;
   return (
     <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={description} data-testid="history_chart">
@@ -25,7 +27,7 @@ export function LineChart({ values, dates, description }: LineChartProps) {
         return (
           <g key={i}>
             <line className="chart-grid" x1={PAD.l} x2={W - PAD.r} y1={y} y2={y} />
-            <text className="chart-ylabel" x={PAD.l - 6} y={y} textAnchor="end" dominantBaseline="middle">{formatValue(t)}</text>
+            <text className="chart-ylabel" x={PAD.l - 6} y={y} textAnchor="end" dominantBaseline="middle">{formatWeight(t)}</text>
           </g>
         );
       })}

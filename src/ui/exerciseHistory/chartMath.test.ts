@@ -57,31 +57,68 @@ describe('chartMath', () => {
   })
 
   it('yAxisTicks_coverMinToMax_threeDistinctIncreasing', () => {
-    const { lo, hi } = yAxisRange([80, 92.5])
-    const t = yAxisTicks(lo, hi)
-    expect(t).toHaveLength(3)
-    expect(t[0]).toBe(79.4)
-    expect(t[1]).toBe(86.3) // (79.375 + 93.125) / 2 = 86.25 -> one decimal
-    expect(t[2]).toBe(93.1)
-    expect(t[0]).toBeLessThan(t[1])
-    expect(t[1]).toBeLessThan(t[2])
-    for (const v of t) expect(Math.round(v * 10) / 10).toBe(v)
-  })
-
-  it('yAxisTicks_neverNegativeZero', () => {
-    for (const [lo, hi] of [[0, 10], [-0, 4], [-0.01, 5], [0, 0.04]]) {
-      for (const v of yAxisTicks(lo, hi)) expect(Object.is(v, -0)).toBe(false)
+    for (const vs of [[80, 92.5], [0, 10], [5, 5], [0, 0], [0.2, 0.4], [1, 1000], [3, 3.1]]) {
+      const { lo, hi } = yAxisRange(vs)
+      const t = yAxisTicks(lo, hi)
+      expect(t).toHaveLength(3)
+      expect(t[0]).toBeLessThan(t[1])
+      expect(t[1]).toBeLessThan(t[2])
+      expect(t[0]).toBeGreaterThanOrEqual(0)
     }
-    expect(yAxisTicks(-0.04, 10)[0]).toBe(0)
   })
 
-  it('yAxisTicks_tinyRange_staysDistinct', () => {
-    for (const [lo, hi] of [[0, 0.01], [5, 5.04], [1, 1.001]]) {
+  it('yAxisTicks_niceNumbers_examples', () => {
+    const r = yAxisRange([80, 92.5])
+    expect(yAxisTicks(r.lo, r.hi)).toEqual([80, 85, 90])
+    expect(yAxisTicks(76, 84)).toEqual([77.5, 80, 82.5])
+    expect(yAxisTicks(0, 10.5)).toEqual([0, 5, 10])
+    const t = yAxisTicks(0, 1)
+    expect(t).toEqual([0, 0.5, 1])
+    for (const [lo, hi] of [[79.4, 93.1], [76, 84], [0, 10.5]]) {
+      for (const v of yAxisTicks(lo, hi)) { expect(v).toBeGreaterThanOrEqual(lo); expect(v).toBeLessThanOrEqual(hi) }
+    }
+  })
+
+  it('yAxisTicks_integerOnly_neverFractional', () => {
+    expect(yAxisTicks(19.75, 25.25, { integerOnly: true })).toEqual([20, 22, 24])
+    for (const vs of [[20, 25], [0, 3], [5, 5], [0, 0], [1, 2], [10, 12], [100, 101]]) {
+      const { lo, hi } = yAxisRange(vs)
+      const t = yAxisTicks(lo, hi, { integerOnly: true })
+      expect(t).toHaveLength(3)
+      for (const v of t) { expect(Number.isInteger(v)).toBe(true); expect(v).toBeGreaterThanOrEqual(0) }
+      expect(t[0]).toBeLessThan(t[1])
+      expect(t[1]).toBeLessThan(t[2])
+    }
+  })
+
+  it('yAxisTicks_fallbackKeepsThreeDistinct', () => {
+    // fewer than three multiples of any nice step fit: lo/mid/hi rounded
+    expect(yAxisTicks(79.4, 80.4)).toHaveLength(3)
+    for (const [lo, hi] of [[0, 0.01], [5, 5.04], [1, 1.001], [0.3, 0.9], [4.2, 5.7]]) {
       const t = yAxisTicks(lo, hi)
       expect(t).toHaveLength(3)
       expect(t[0]).toBeLessThan(t[1])
       expect(t[1]).toBeLessThan(t[2])
     }
     expect(yAxisTicks(0, 0.01)).toEqual([0, 0.005, 0.01])
+    const t = yAxisTicks(20.2, 21.8, { integerOnly: true }) // only 21 fits
+    expect(t.every(Number.isInteger)).toBe(true)
+    expect(t[0] < t[1] && t[1] < t[2]).toBe(true)
+  })
+
+  it('yAxisTicks_neverNegativeZero', () => {
+    for (const [lo, hi] of [[0, 10], [-0, 4], [-0.01, 5], [0, 0.04], [0, 0.5]]) {
+      for (const integerOnly of [false, true]) {
+        for (const v of yAxisTicks(lo, hi, { integerOnly })) expect(Object.is(v, -0)).toBe(false)
+      }
+    }
+  })
+
+  it('yAxisTicks_tinyRange_staysDistinct', () => {
+    for (const [lo, hi] of [[0, 0.01], [5, 5.04], [1, 1.001]]) {
+      const t = yAxisTicks(lo, hi)
+      expect(t[0]).toBeLessThan(t[1])
+      expect(t[1]).toBeLessThan(t[2])
+    }
   })
 })

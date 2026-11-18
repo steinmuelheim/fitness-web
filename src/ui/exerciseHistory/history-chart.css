@@ -4,7 +4,7 @@
 .hist-group { margin: 0 0 12px; font-size: 0.75rem; letter-spacing: 0.06em; color: var(--text-muted); }
 .hist-toggle { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .hist-chip { padding: 0 14px; border-radius: 24px; touch-action: manipulation; }
-.hist-chip[aria-pressed='true'] { background: var(--accent); color: #0b0b0b; border-color: var(--accent); font-weight: 700; }
+.hist-chip[aria-pressed='true'] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; }
 .hist-values { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
 .hist-hint { margin: 0 0 8px; font-weight: 600; }
 .hist-hint-warn { color: var(--danger); }
@@ -14,5 +14,5 @@
 .chart-grid { stroke: #3a3a3a; stroke-width: 1; }
 .chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .chart-point { fill: var(--accent); }
-.chart-ylabel { fill: var(--text-muted); font-size: 11px; font-family: inherit; }
-.chart-xlabel { fill: var(--text-muted); font-size: 11px; font-family: inherit; }
+.chart-ylabel { fill: var(--text-muted); font-size: 12.5px; font-family: inherit; }
+.chart-xlabel { fill: var(--text-muted); font-size: 12.5px; font-family: inherit; }

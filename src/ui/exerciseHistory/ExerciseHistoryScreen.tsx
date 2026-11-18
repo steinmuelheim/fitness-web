@@ -46,7 +46,7 @@ export default function ExerciseHistoryScreen() {
               ) : h.newBest ? (
                 <p className="hist-hint hist-hint-best" data-testid="history_best_hint">Neuer Bestwert im letzten Training</p>
               ) : null}
-              <LineChart values={h.values} dates={h.dates} description={h.description} />
+              <LineChart values={h.values} dates={h.dates} description={h.description} integerOnly={h.repsOnly} />
             </>
           )}
         </>
