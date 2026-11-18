@@ -4,6 +4,7 @@ import {
   type Exercise, type ExerciseKind, type GroupSettings, type MuscleGroup, type Settings, type Tombstone, type Workout,
 } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
+import type { SyncData } from '../sync/merge';
 import type { FitnessDb, SettingsRow } from './db';
 
 const isGroup = (g: unknown): g is MuscleGroup => typeof g === 'string' && (MUSCLE_GROUPS as readonly string[]).includes(g);
@@ -58,6 +59,14 @@ function newestUnfinished(list: Workout[]): Workout | null {
   running.sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return running[0] ? readWorkout(running[0]) : null;
 }
+
+const isFinished = (w: Workout): boolean => w.finishedAt !== null && w.finishedAt !== undefined;
+const tombKey = (kind: Tombstone['kind'], id: string): string => `${kind}\u0000${id}`;
+/** Instant in ms; unparseable values sort before everything real (same rule as mergeSync). */
+const ms = (iso: string): number => {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? -Infinity : t;
+};
 
 const byStart = (a: Workout, b: Workout) =>
   a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -157,6 +166,105 @@ export class FitnessRepository {
       if ((await this.db.exercises.count()) > 0) return;
       await this.db.exercises.bulkPut(starterExercises.map(e => ({ ...e }))); // copies, updatedAt stays EPOCH
     });
+  }
+
+  // --- sync support ---
+
+  /** One consistent read: finished workouts, exercises, settings, tombstones. Never the running workout, secrets or meta. */
+  async syncSnapshot(): Promise<SyncData> {
+    const { db } = this;
+    return db.transaction('r', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
+      const [exercises, workouts, settings, deleted] = await Promise.all([
+        db.exercises.toArray(), db.workouts.toArray(), db.settings.get(1), db.tombstones.toArray(),
+      ]);
+      return {
+        exercises: exercises.map(readExercise),
+        workouts: workouts.filter(isFinished).map(readWorkout).sort(byStart),
+        settings: readSettings(settings),
+        deleted: deleted.map(t => ({ kind: t.kind, id: t.id, deletedAt: t.deletedAt })),
+      };
+    });
+  }
+
+  /**
+   * Stores a sync merge result in ONE rw transaction without overwriting local changes made
+   * after `snapshot` was read. Never stamps updatedAt; never touches running workouts, secrets or meta.
+   * - An entry is only written if the stored copy is exactly what the snapshot saw (same updatedAt,
+   *   or absent in both), it is not a running workout, and no stored tombstone covers it.
+   *   Everything else stays as it is and is picked up by the next sync.
+   * - A finished entry is deleted only if the snapshot saw it unchanged and it is absent from `merged`.
+   * - Settings are written only if unchanged since the snapshot.
+   * - Tombstones: stored ∪ merged (newer deletedAt wins), minus those whose entry was written and is newer.
+   */
+  async applySyncResult(snapshot: SyncData, merged: SyncData): Promise<void> {
+    const { db } = this;
+    await db.transaction('rw', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
+      const [curEx, curWo, curSt, curTb] = await Promise.all([
+        db.exercises.toArray(), db.workouts.toArray(), db.settings.get(1), db.tombstones.toArray(),
+      ]);
+
+      const tombs = new Map<string, Tombstone>();
+      for (const t of [...curTb, ...merged.deleted]) {
+        const k = tombKey(t.kind, t.id);
+        const cur = tombs.get(k);
+        if (!cur || ms(t.deletedAt) > ms(cur.deletedAt)) tombs.set(k, { kind: t.kind, id: t.id, deletedAt: t.deletedAt });
+      }
+      const written = new Map<string, string>(); // tombKey -> updatedAt of the written entry
+
+      const plan = <T extends { id: string; updatedAt: string }>(
+        kind: Tombstone['kind'], current: T[], snap: T[], incoming: T[], locked: (e: T) => boolean,
+      ): { put: T[]; del: string[] } => {
+        const curById = new Map(current.map(e => [e.id, e]));
+        const snapById = new Map(snap.map(e => [e.id, e]));
+        const mergedIds = new Set(incoming.map(e => e.id));
+        const put: T[] = [];
+        for (const e of incoming) {
+          const cur = curById.get(e.id);
+          const was = snapById.get(e.id);
+          if (cur && locked(cur)) continue;
+          const unchanged = was ? cur !== undefined && cur.updatedAt === was.updatedAt : cur === undefined;
+          if (!unchanged) continue;
+          const t = tombs.get(tombKey(kind, e.id));
+          if (t && ms(e.updatedAt) <= ms(t.deletedAt)) continue;
+          put.push(structuredClone(e));
+          written.set(tombKey(kind, e.id), e.updatedAt);
+        }
+        const del: string[] = [];
+        for (const cur of current) {
+          if (locked(cur) || mergedIds.has(cur.id)) continue;
+          const was = snapById.get(cur.id);
+          if (was && was.updatedAt === cur.updatedAt) del.push(cur.id);
+        }
+        return { put, del };
+      };
+
+      const ex = plan<Exercise>('exercise', curEx, snapshot.exercises, merged.exercises, () => false);
+      const wo = plan<Workout>('workout', curWo, snapshot.workouts, merged.workouts, w => !isFinished(w));
+
+      const finalTombs = [...tombs.values()].filter(t => {
+        const at = written.get(tombKey(t.kind, t.id));
+        return at === undefined || ms(at) <= ms(t.deletedAt);
+      });
+
+      await db.exercises.bulkDelete(ex.del);
+      await db.exercises.bulkPut(ex.put);
+      await db.workouts.bulkDelete(wo.del);
+      await db.workouts.bulkPut(wo.put);
+      if (readSettings(curSt).updatedAt === snapshot.settings.updatedAt) {
+        await db.settings.put({ ...structuredClone(merged.settings), id: 1 });
+      }
+      await db.tombstones.clear();
+      await db.tombstones.bulkPut(finalTombs);
+    });
+  }
+
+  async getMeta(key: string): Promise<string | null> {
+    return (await this.db.meta.get(key))?.value ?? null;
+  }
+
+  async setMeta(key: string, value: string | null): Promise<void> {
+    if (value === null) await this.db.meta.delete(key);
+    else await this.db.meta.put({ key, value });
   }
 
   async getSecret(key: string): Promise<string | null> {

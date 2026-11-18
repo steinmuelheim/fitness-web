@@ -312,3 +312,34 @@ describe('secrets', () => {
     expect(await repo.getSecret('pat')).toBeNull();
   });
 });
+
+describe('sync support', () => {
+  it('meta_roundTrip_andIndependentOfSecrets', async () => {
+    expect(await repo.getMeta('lastSyncAt')).toBeNull();
+    await repo.setMeta('lastSyncAt', NOW_ISO);
+    expect(await repo.getMeta('lastSyncAt')).toBe(NOW_ISO);
+    expect(await repo.getSecret('lastSyncAt')).toBeNull();
+    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    expect(await repo.getMeta('lastSyncAt')).toBe(NOW_ISO);
+    await repo.setMeta('lastSyncAt', null);
+    expect(await repo.getMeta('lastSyncAt')).toBeNull();
+  });
+
+  it('syncSnapshot_finishedWorkoutsExercisesSettingsTombstones_noRunning', async () => {
+    await repo.saveExercise(bench);
+    await repo.saveWorkout(workout('done'));
+    await repo.saveWorkout(workout('gone'));
+    await repo.deleteWorkout('gone');
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    await repo.setSecret('pat', 'ghp_x');
+    const s = await repo.syncSnapshot();
+    expect(s.workouts.map(w => w.id)).toEqual(['done']);
+    expect(s.exercises).toEqual([{ ...bench, updatedAt: NOW_ISO }]);
+    expect(s.settings).toEqual(defaultSettings());
+    expect(s.deleted).toEqual([{ kind: 'workout', id: 'gone', deletedAt: NOW_ISO }]);
+    expect(JSON.stringify(s)).not.toContain('ghp_x');
+    // A copy: mutating it does not touch the store.
+    s.workouts[0].sets = [];
+    expect((await repo.workoutsNow()).find(w => w.id === 'done')?.sets).toHaveLength(3);
+  });
+});
