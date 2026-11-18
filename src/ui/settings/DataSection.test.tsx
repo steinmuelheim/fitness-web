@@ -369,7 +369,7 @@ describe('import', () => {
   })
 
   it('import_usesFreshSnapshotAtConfirm_replaceRecountsAndTombstonesLateEntries', async () => {
-    // replace: counts of the SECOND dialog and the tombstones come from the fresh snapshot
+    // replace: counts of the SECOND dialog come from the fresh snapshot; a late entry is tombstoned only after the user saw it
     const repo = newRepo(); await seed(repo)
     show(repo)
     const user = userEvent.setup()
@@ -378,12 +378,11 @@ describe('import', () => {
     await repo.saveExercise(ex('late1', 'Spaet')) // created after the plan: part of the counts and gets a tombstone
     await user.click(screen.getByTestId('btn_import_replace'))
     expect(await screen.findByTestId('import_replace_text')).toHaveTextContent('2 Übungen und 1 Trainings werden entfernt, 0 Übungen und 0 Trainings werden hinzugefügt')
-    await repo.saveExercise(ex('later', 'NochSpaeter')) // between second dialog and confirm
     await user.click(screen.getByTestId('btn_import_replace_confirm'))
     await screen.findByTestId('import_result')
     const snap = await repo.importSnapshot()
     expect(snap.exercises.map(e => e.id)).toEqual(['e1'])
-    expect(snap.deleted.filter(t => t.kind === 'exercise').map(t => t.id).sort()).toEqual(['e2', 'late1', 'later'])
+    expect(snap.deleted.filter(t => t.kind === 'exercise').map(t => t.id).sort()).toEqual(['e2', 'late1'])
   })
 
   it('import_doubleActivation_appliesOnce', async () => {
@@ -441,10 +440,10 @@ describe('import', () => {
 
   it('import_retriesWhenDataChangesDuringApply_thenFailsWithoutWriting', async () => {
     const repo = newRepo(); await seed(repo)
-    const real = repo.importSnapshot.bind(repo)
+    const real = repo.importContext.bind(repo)
     let n = 0
     // every fresh snapshot is stale by the time it is applied
-    vi.spyOn(repo, 'importSnapshot').mockImplementation(async () => { const s = await real(); await repo.saveExercise(ex('bump' + ++n)); return s })
+    vi.spyOn(repo, 'importContext').mockImplementation(async () => { const s = await real(); await repo.saveExercise(ex('bump' + ++n)); return s })
     const c = new ImportController(repo, { now: () => NOW })
     await c.start(toJson(fileOf({ exercises: [ex('n1')] })))
     const before = (await repo.exercisesNow()).length
@@ -459,6 +458,137 @@ describe('import', () => {
     show(repo, { readFile: () => Promise.reject(new Error('kaputt')) })
     await choose(jsonFile('{}'))
     expect(await screen.findByTestId('import_error')).toHaveTextContent('Datei konnte nicht gelesen werden: kaputt')
+  })
+})
+
+const running = (o: Partial<Workout> = {}) => wo('run', { finishedAt: null, exerciseOrder: ['e2'], sets: [{ id: 'run-s1', exerciseId: 'e2', weightKg: 50, reps: 5, done: false }], ...o })
+const replaceFlow = async (repo: FitnessRepository, f: ExportFile) => {
+  show(repo)
+  const user = userEvent.setup()
+  await choose(jsonFile(f))
+  await user.click(await screen.findByTestId('btn_import_replace'))
+  await screen.findByTestId('import_replace_text')
+  return user
+}
+
+describe('replace safety', () => {
+  it('import_replaceAll_keepsRunningWorkoutExercises_noTombstones', async () => {
+    const repo = newRepo(); await seed(repo)
+    await repo.saveWorkout(running())
+    const user = await replaceFlow(repo, fileOf({ exercises: [ex('n1')] }))
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('1 Übungen und 2 Trainings werden entfernt, 1 Übungen und 0 Trainings werden hinzugefügt')
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await screen.findByTestId('import_result')
+    const snap = await repo.importSnapshot()
+    expect(snap.exercises.map(e => e.id).sort()).toEqual(['e2', 'n1']) // e2 is used by the running workout
+    expect(snap.exercises.find(e => e.id === 'e2')!.name).toBe('Alt2') // stored copy
+    expect(snap.deleted.filter(t => t.kind === 'exercise').map(t => t.id)).toEqual(['e1'])
+    const r = (await repo.runningWorkout())!
+    const known = new Set((await repo.exercisesNow()).map(e => e.id))
+    expect(r.sets.every(x => known.has(x.exerciseId)) && r.exerciseOrder.every(id => known.has(id))).toBe(true) // its cards still resolve
+  })
+
+  it('import_replace_finishedRunningWorkoutInOtherTab_reasksBeforeDeleting', async () => {
+    const repo = newRepo(); await seed(repo)
+    await repo.saveWorkout(running({ exerciseOrder: [], sets: [] }))
+    const apply = vi.spyOn(repo, 'applyImportResult')
+    const user = await replaceFlow(repo, fileOf({ exercises: [ex('e1'), ex('e2')], workouts: [wo('w1')] }))
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('Ein laufendes Training bleibt erhalten.')
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('1 Trainings werden entfernt')
+    await repo.writeOwnWorkout('run', 'running', { ...(await repo.runningWorkout())!, finishedAt: '2026-11-20T09:00:00.000Z' }) // finished elsewhere
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await waitFor(() => expect(screen.getByTestId('import_replace_changed')).toHaveTextContent('Die Daten haben sich geändert. Bitte Zahlen prüfen und erneut bestätigen.'))
+    expect(apply).not.toHaveBeenCalled()
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('2 Trainings werden entfernt')
+    expect(screen.getByTestId('import_replace_text').textContent).not.toContain('laufendes Training')
+    expect((await repo.workoutsNow()).map(w => w.id)).toContain('run') // still there
+    expect((await repo.importSnapshot()).deleted.map(t => t.id)).not.toContain('run')
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await screen.findByTestId('import_result')
+    expect(apply).toHaveBeenCalledOnce()
+    expect((await repo.importSnapshot()).deleted.map(t => t.id)).toContain('run') // only now
+  })
+
+  it('import_replace_countsChangedBetweenDialogAndConfirm_reasks', async () => {
+    const repo = newRepo(); await seed(repo)
+    const apply = vi.spyOn(repo, 'applyImportResult')
+    const user = await replaceFlow(repo, fileOf({ exercises: [ex('e1')], workouts: [wo('w1')] }))
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('1 Übungen und 1 Trainings werden entfernt')
+    await repo.saveExercise(ex('later', 'NochSpaeter'))
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await waitFor(() => expect(screen.getByTestId('import_replace_changed')).toBeInTheDocument())
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('2 Übungen und 1 Trainings werden entfernt')
+    expect(apply).not.toHaveBeenCalled()
+    expect((await repo.exercisesNow()).map(e => e.id)).toContain('later')
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await screen.findByTestId('import_result')
+    expect((await repo.importSnapshot()).deleted.map(t => t.id)).toContain('later')
+  })
+
+  it('import_replace_casRetry_reasksWhenNumbersChange', async () => {
+    const repo = newRepo(); await seed(repo)
+    const apply = vi.spyOn(repo, 'applyImportResult')
+    const user = await replaceFlow(repo, fileOf({ exercises: [ex('e1')], workouts: [wo('w1')] }))
+    const real = repo.importContext.bind(repo)
+    // the first read of the confirm is stale when it is applied (a write lands in between) and that write changes the numbers
+    vi.spyOn(repo, 'importContext').mockImplementationOnce(async () => { const c = await real(); await repo.saveExercise(ex('bump')); return c })
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await waitFor(() => expect(screen.getByTestId('import_replace_changed')).toBeInTheDocument())
+    expect(screen.getByTestId('import_replace_text')).toHaveTextContent('2 Übungen und 1 Trainings werden entfernt')
+    expect(apply).toHaveBeenCalledOnce() // the stale attempt only, rejected by the compare-and-swap
+    expect((await repo.exercisesNow()).map(e => e.id)).toContain('bump')
+    expect((await repo.importSnapshot()).deleted.map(t => t.id)).not.toContain('bump')
+  })
+
+  it('import_replace_unchangedNumbers_appliesDirectly', async () => {
+    const repo = newRepo(); await seed(repo)
+    const apply = vi.spyOn(repo, 'applyImportResult')
+    const user = await replaceFlow(repo, fileOf({ exercises: [ex('e1')], workouts: [wo('w1')] }))
+    const real = repo.importContext.bind(repo)
+    // a change that does not touch the numbers (settings) makes the first attempt stale; the retry applies without asking
+    vi.spyOn(repo, 'importContext').mockImplementationOnce(async () => { const c = await real(); await repo.saveSettings({ ...defaultSettings(), minSetsPerDay: 5 }); return c })
+    await user.click(screen.getByTestId('btn_import_replace_confirm'))
+    await screen.findByTestId('import_result')
+    expect(screen.queryByTestId('import_replace_changed')).toBeNull()
+    expect(apply).toHaveBeenCalledTimes(2)
+  })
+
+  it('import_summary_excludesSkippedRunningCollision', async () => {
+    const repo = newRepo(); await seed(repo)
+    await repo.saveWorkout(running())
+    show(repo)
+    await choose(jsonFile(fileOf({ workouts: [wo('run'), wo('n2')] })))
+    expect(await screen.findByTestId('import_plan_text')).toHaveTextContent('0 neue Übungen, 1 neue Trainings, 1 Konflikte')
+    await userEvent.setup().click(screen.getByTestId('btn_import_merge'))
+    expect(await screen.findByTestId('import_result')).toHaveTextContent('0 neue Übungen und 1 neue Trainings zusammengeführt, 1 Konflikte')
+    expect((await repo.runningWorkout())!.finishedAt).toBeNull()
+  })
+
+  it('import_fileWithUtf8Bom_isAccepted', async () => {
+    const repo = newRepo(); await seed(repo)
+    const bom = () => new File(['\uFEFF' + JSON.stringify(fileOf({ exercises: [ex('n1')] }))], 'bom.json', { type: 'application/json' })
+    const { unmount } = show(repo)
+    await choose(bom())
+    expect(await screen.findByTestId('import_plan_text')).toHaveTextContent('1 neue Übungen')
+    unmount()
+    // FileReader fallback (no Blob.text)
+    show(repo)
+    const f = bom()
+    Object.defineProperty(f, 'text', { value: undefined })
+    await choose(f)
+    expect(await screen.findByTestId('import_plan_text')).toHaveTextContent('1 neue Übungen')
+    // the BOM also survives a seam that does not strip it
+    const c = new ImportController(repo)
+    await c.start('\uFEFF' + toJson(fileOf()))
+    expect(c.state.kind).toBe('planned')
+  })
+
+  it('export_result_mentionsRunningWorkoutNotIncluded', async () => {
+    const repo = newRepo(); await seed(repo)
+    await repo.saveWorkout(running())
+    show(repo, { saveFile: vi.fn() })
+    fireEvent.click(screen.getByTestId('btn_export'))
+    expect(await screen.findByTestId('export_result')).toHaveTextContent('Exportiert: 2 Übungen, 2 Trainings (laufendes Training nicht enthalten)')
   })
 })
 

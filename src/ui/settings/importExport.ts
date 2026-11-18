@@ -13,11 +13,12 @@ export function exportFileName(now: Date): string {
   return `fitness-export-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.json`;
 }
 
-export interface BuiltExport { json: string; filename: string; counts: { exercises: number; workouts: number } }
+export interface BuiltExport { json: string; filename: string; counts: { exercises: number; workouts: number }; runningWorkoutExcluded: boolean }
 
 export async function buildExport(repo: FitnessRepository, now: () => Date = () => new Date()): Promise<BuiltExport> {
-  const snap = await repo.importSnapshot();
+  const { snapshot: snap, runningWorkoutIds } = await repo.importContext();
   return {
+    runningWorkoutExcluded: runningWorkoutIds.size > 0,
     json: toJson(snap),
     filename: exportFileName(now()),
     counts: { exercises: snap.exercises.length, workouts: snap.workouts.length },
@@ -52,7 +53,7 @@ export type PlannedState = {
 export type ImportState =
   | { kind: 'idle' }
   | PlannedState
-  | { kind: 'confirmReplace'; planned: PlannedState; replace: ReplacePlan; runningWorkoutExists: boolean }
+  | { kind: 'confirmReplace'; planned: PlannedState; replace: ReplacePlan; runningWorkoutExists: boolean; changed: boolean }
   | { kind: 'done'; summary: string }
   | { kind: 'error'; message: string };
 
@@ -133,13 +134,15 @@ export class ImportController {
   private async plan(text: string, token: number): Promise<void> {
     try {
       if (text.length > MAX_IMPORT_BYTES) { this.set({ kind: 'error', message: 'Datei zu groß (höchstens 20 MB)' }, 'none'); return; }
-      const parsed = parseExport(text.replace(/^\uFEFF/, ''));
+      const parsed = parseExport(text);
       if (!parsed.ok) { this.set({ kind: 'error', message: parsed.error }, 'none'); return; }
       const { file: incoming, dropped } = dedupeById(parsed.file);
-      const existing = await this.repo.importSnapshot();
-      const runningWorkoutExists = (await this.repo.runningWorkout()) !== null;
+      const ctx = await this.repo.importContext();
       if (token !== this.token) return;
-      this.set({ kind: 'planned', plan: planImport(existing, incoming), dropped, runningWorkoutExists, incoming }, 'none');
+      this.set({
+        kind: 'planned', plan: effectiveMerge(ctx.snapshot, incoming, ctx.runningWorkoutIds).plan, dropped,
+        runningWorkoutExists: ctx.runningWorkoutIds.size > 0, incoming,
+      }, 'none');
     } catch (e) {
       if (token === this.token) this.set({ kind: 'error', message: `Import fehlgeschlagen: ${messageOf(e)}` }, 'none');
     }
@@ -149,7 +152,7 @@ export class ImportController {
   async chooseMerge(): Promise<void> {
     const s = this.view.state;
     if (s.kind !== 'planned' || this.working !== 'none') return;
-    await this.apply(s.incoming, 'merge');
+    await this.apply(s.incoming, 'merge', null);
   }
 
   /** First step of the destructive path: recomputes the counts from a fresh snapshot, nothing is written. */
@@ -159,10 +162,12 @@ export class ImportController {
     const token = this.token;
     this.setBusy('requesting');
     try {
-      const existing = await this.repo.importSnapshot();
-      const runningWorkoutExists = (await this.repo.runningWorkout()) !== null;
+      const ctx = await this.repo.importContext();
       if (token !== this.token) return; // start/cancel superseded this request and has already reset the busy flag
-      this.set({ kind: 'confirmReplace', planned: s, replace: planReplace(existing, s.incoming), runningWorkoutExists }, 'none');
+      this.set({
+        kind: 'confirmReplace', planned: s, changed: false, runningWorkoutExists: ctx.runningWorkoutIds.size > 0,
+        replace: planReplace(ctx.snapshot, s.incoming, { keepExerciseIds: ctx.runningExerciseIds }),
+      }, 'none');
     } catch (e) {
       if (token === this.token) this.set({ kind: 'error', message: `Import fehlgeschlagen: ${messageOf(e)}` }, 'none');
     }
@@ -171,7 +176,7 @@ export class ImportController {
   async confirmReplace(): Promise<void> {
     const s = this.view.state;
     if (s.kind !== 'confirmReplace' || this.working !== 'none') return;
-    await this.apply(s.planned.incoming, 'replace');
+    await this.apply(s.planned.incoming, 'replace', s);
   }
 
   /** From the second confirmation back to the plan; changes nothing. */
@@ -187,12 +192,12 @@ export class ImportController {
     this.set({ kind: 'idle' }, 'none');
   }
 
-  private async apply(incoming: ExportFile, mode: 'merge' | 'replace'): Promise<void> {
+  private async apply(incoming: ExportFile, mode: 'merge' | 'replace', shown: Extract<ImportState, { kind: 'confirmReplace' }> | null): Promise<void> {
     const token = this.token;
     this.setBusy('applying');
     let next: ImportState;
     try {
-      next = await this.attempt(incoming, mode);
+      next = await this.attempt(incoming, mode, shown);
     } catch (e) {
       next = { kind: 'error', message: `Import fehlgeschlagen: ${messageOf(e)}` };
     }
@@ -200,24 +205,40 @@ export class ImportController {
     else this.setBusy('none');
   }
 
-  private async attempt(incoming: ExportFile, mode: 'merge' | 'replace'): Promise<ImportState> {
+  private async attempt(
+    incoming: ExportFile, mode: 'merge' | 'replace', shown: Extract<ImportState, { kind: 'confirmReplace' }> | null,
+  ): Promise<ImportState> {
     for (let i = 0; i < MAX_ATTEMPTS; i++) {
-      const base = await this.repo.importSnapshot(); // fresh, never the snapshot used for the plan
+      const ctx = await this.repo.importContext(); // fresh, never the snapshot used for the plan
+      const base = ctx.snapshot;
       const nowIso = this.now().toISOString();
-      const result = mode === 'merge' ? mergeImport(base, incoming, nowIso) : replaceImport(base, incoming, nowIso);
+      let result: ExportFile;
+      if (mode === 'replace') {
+        const keepExerciseIds = ctx.runningExerciseIds;
+        const replace = planReplace(base, incoming, { keepExerciseIds });
+        const running = ctx.runningWorkoutIds.size > 0;
+        if (shown && (!samePlan(replace, shown.replace) || running !== shown.runningWorkoutExists)) {
+          // what the user confirmed is no longer what would happen: show the new numbers and ask again
+          return { ...shown, replace, runningWorkoutExists: running, changed: true };
+        }
+        result = replaceImport(base, incoming, nowIso, { keepExerciseIds });
+      } else {
+        result = mergeImport(base, incoming, nowIso);
+      }
       try {
         await this.repo.applyImportResult(result, base);
       } catch (e) {
-        if (e instanceof ImportBaseChangedError) continue;
+        if (e instanceof ImportBaseChangedError) continue; // re-read, and for replace re-check the numbers
         throw e;
       }
       if (mode === 'replace') {
+        const written = result.workouts.filter(w => !ctx.runningWorkoutIds.has(w.id)).length;
         return {
           kind: 'done',
-          summary: `Import abgeschlossen: alle Daten ersetzt (${incoming.exercises.length} Übungen, ${incoming.workouts.length} Trainings)`,
+          summary: `Import abgeschlossen: alle Daten ersetzt (${incoming.exercises.length} Übungen, ${written} Trainings)`,
         };
       }
-      const p = planImport(base, incoming);
+      const p = effectiveMerge(base, incoming, ctx.runningWorkoutIds).plan;
       return {
         kind: 'done',
         summary: `Import abgeschlossen: ${p.newExercises} neue Übungen und ${p.newWorkouts} neue Trainings zusammengeführt, ${p.conflictingIds} Konflikte (vorhandene behalten)`,
@@ -225,4 +246,16 @@ export class ImportController {
     }
     return { kind: 'error', message: 'Die Daten haben sich während des Imports mehrfach geändert. Es wurde nichts geändert; bitte erneut versuchen.' };
   }
+}
+
+const samePlan = (a: ReplacePlan, b: ReplacePlan): boolean =>
+  a.removeExercises === b.removeExercises && a.removeWorkouts === b.removeWorkouts &&
+  a.addExercises === b.addExercises && a.addWorkouts === b.addWorkouts;
+
+/** planImport, but an incoming workout whose id belongs to a RUNNING workout is a conflict (it is skipped on write), not new. */
+function effectiveMerge(base: ExportFile, incoming: ExportFile, runningWorkoutIds: ReadonlySet<string>): { plan: ImportPlan } {
+  const p = planImport(base, incoming);
+  const have = new Set(base.workouts.map(w => w.id));
+  const collisions = incoming.workouts.filter(w => !have.has(w.id) && runningWorkoutIds.has(w.id)).length;
+  return { plan: { ...p, newWorkouts: p.newWorkouts - collisions, conflictingIds: p.conflictingIds + collisions } };
 }

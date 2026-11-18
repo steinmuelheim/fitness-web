@@ -61,7 +61,7 @@ export function DataSection({ now, readFile, saveFile, shareFile, canShare }: Da
       if (mode === 'download') await (saveFile ?? downloadTextFile)(built.filename, built.json);
       else await (shareFile ?? browserShare)(built.filename, built.json);
       if (mounted.current) {
-        setExportStatus({ kind: 'ok', text: `Exportiert: ${built.counts.exercises} Übungen, ${built.counts.workouts} Trainings` });
+        setExportStatus({ kind: 'ok', text: `Exportiert: ${built.counts.exercises} Übungen, ${built.counts.workouts} Trainings${built.runningWorkoutExcluded ? ' (laufendes Training nicht enthalten)' : ''}` });
       }
     } catch (e) {
       if ((e as { name?: string } | null)?.name === 'AbortError') return; // share sheet dismissed by the user
@@ -120,6 +120,9 @@ export function DataSection({ now, readFile, saveFile, shareFile, canShare }: Da
             wieder hinzukommen; Löschungen werden mit GitHub abgeglichen.
             {state.runningWorkoutExists && ' Ein laufendes Training bleibt erhalten.'}
           </p>
+          {state.changed && (
+            <p className="modal-text" role="status" data-testid="import_replace_changed">Die Daten haben sich geändert. Bitte Zahlen prüfen und erneut bestätigen.</p>
+          )}
           <div className="modal-actions data-dialog-actions">
             <button type="button" data-autofocus data-testid="btn_import_replace_cancel" disabled={busy} onClick={() => ctrl.backToPlan()}>Abbrechen</button>
             <button type="button" className="danger" data-testid="btn_import_replace_confirm" disabled={busy} onClick={() => void ctrl.confirmReplace()}>Alles ersetzen</button>

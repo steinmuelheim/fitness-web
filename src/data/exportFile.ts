@@ -178,7 +178,7 @@ export function parseExport(json: string): ParseResult {
   try {
     let root: unknown;
     try {
-      root = JSON.parse(json);
+      root = JSON.parse(json.replace(/^\uFEFF/, '')); // a UTF-8 BOM (Windows editors) is not part of the JSON
     } catch {
       return { ok: false, error: 'Keine gültige JSON-Datei' };
     }
@@ -281,24 +281,33 @@ export function mergeImport(existing: ExportFile, rawIncoming: ExportFile, nowIs
 
 export interface ReplacePlan { removeExercises: number; removeWorkouts: number; addExercises: number; addWorkouts: number }
 
-export function planReplace(existing: ExportFile, rawIncoming: ExportFile): ReplacePlan {
+export interface ReplaceOptions {
+  /** Exercises that must survive a replace (e.g. used by the running workout): kept from `existing`, never tombstoned, never counted as removed. */
+  keepExerciseIds?: ReadonlySet<string>;
+}
+
+export function planReplace(existing: ExportFile, rawIncoming: ExportFile, opts: ReplaceOptions = {}): ReplacePlan {
+  const keep = opts.keepExerciseIds ?? new Set<string>();
   const incoming = dedupeById(rawIncoming).file;
   const exIn = new Set(incoming.exercises.map((e) => e.id));
   const woIn = new Set(incoming.workouts.map((w) => w.id));
   const exEx = new Set(existing.exercises.map((e) => e.id));
   const woEx = new Set(existing.workouts.map((w) => w.id));
   return {
-    removeExercises: [...exEx].filter((x) => !exIn.has(x)).length,
+    removeExercises: [...exEx].filter((x) => !exIn.has(x) && !keep.has(x)).length,
     removeWorkouts: [...woEx].filter((x) => !woIn.has(x)).length,
     addExercises: [...exIn].filter((x) => !exEx.has(x)).length,
     addWorkouts: [...woIn].filter((x) => !woEx.has(x)).length,
   };
 }
 
-/** Incoming data replaces local data; local entries missing in the import become tombstones. */
-export function replaceImport(existing: ExportFile, rawIncoming: ExportFile, nowIso: IsoInstant): ExportFile {
+/** Incoming data replaces local data; local entries missing in the import become tombstones (except `keepExerciseIds`, which stay as they are). */
+export function replaceImport(existing: ExportFile, rawIncoming: ExportFile, nowIso: IsoInstant, opts: ReplaceOptions = {}): ExportFile {
+  const keep = opts.keepExerciseIds ?? new Set<string>();
   const incoming = dedupeById(rawIncoming).file;
-  const exercises = incoming.exercises.map((e) => ({ ...e, updatedAt: nowIso }));
+  const inIds = new Set(incoming.exercises.map((e) => e.id));
+  const carried = existing.exercises.filter((e) => keep.has(e.id) && !inIds.has(e.id));
+  const exercises = [...incoming.exercises.map((e) => ({ ...e, updatedAt: nowIso })), ...carried];
   const workouts = incoming.workouts.map((w) => ({ ...w, updatedAt: nowIso }));
   const exIds = new Set(exercises.map((e) => e.id));
   const woIds = new Set(workouts.map((w) => w.id));

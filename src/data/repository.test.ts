@@ -425,7 +425,7 @@ describe('applyImportResult / importSnapshot', () => {
   it('applyImportResult_replacesFinishedData_keepsRunningWorkout', async () => {
     await repo.saveExercise(bench);
     await repo.saveWorkout(workout('old'));
-    await repo.saveWorkout(workout('run', { finishedAt: null, sets: [] }));
+    await repo.saveWorkout(workout('run', { finishedAt: null, sets: [], exerciseOrder: [] }));
     await repo.deleteWorkout('old'); // a tombstone that the result does not carry
     await repo.saveWorkout(workout('old2'));
     const running = (await repo.runningWorkout())!;
@@ -508,5 +508,20 @@ describe('applyImportResult / importSnapshot', () => {
     expect(snap.deleted).toEqual([{ kind: 'workout', id: 'del', deletedAt: NOW_ISO }]);
     expect(snap.settings).toEqual(await repo.settingsNow());
     expect(JSON.stringify(snap)).not.toContain('abc');
+  });
+
+  it('applyImportResult_readdsExercisesOfRunningWorkoutCreatedAfterSnapshot', async () => {
+    await repo.saveExercise(bench);
+    const base = await repo.importSnapshot();
+    // result computed from `base` has no e1 and tombstones it; meanwhile a running workout using e1 is started
+    const res = result({ deleted: [{ kind: 'exercise', id: 'e1', deletedAt: T_IMPORT }, { kind: 'workout', id: 'gone', deletedAt: T_IMPORT }] });
+    const other = new FitnessRepository(open(), () => NOW); // second handle on the same database
+    await other.saveWorkout(workout('run', { finishedAt: null, exerciseOrder: ['e1'], sets: [] }));
+    await repo.applyImportResult(res, base);
+    const stored = await db.exercises.toArray();
+    expect(stored.map(e => e.id).sort()).toEqual(['e1', 'e2']);
+    expect(stored.find(e => e.id === 'e1')).toEqual(base.exercises[0]); // verbatim
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'gone', deletedAt: T_IMPORT }]);
+    expect((await repo.runningWorkout())!.id).toBe('run');
   });
 });

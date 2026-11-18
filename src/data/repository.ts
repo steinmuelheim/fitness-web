@@ -69,6 +69,10 @@ const ms = (iso: string): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
+/** Every exercise a running workout refers to (sets and order). */
+const runningExerciseIdsOf = (running: Workout[]): Set<string> =>
+  new Set(running.flatMap(w => [...w.exerciseOrder, ...w.sets.map(s => s.exerciseId)]));
+
 const byStart = (a: Workout, b: Workout) =>
   a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
@@ -273,6 +277,16 @@ export class FitnessRepository {
     return { formatVersion: 2, ...(await this.syncSnapshot()) };
   }
 
+  /** Snapshot plus what the RUNNING workouts reference, read in one transaction. */
+  async importContext(): Promise<{ snapshot: ExportFile; runningExerciseIds: Set<string>; runningWorkoutIds: Set<string> }> {
+    const { db } = this;
+    return db.transaction('r', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
+      const snapshot: ExportFile = { formatVersion: 2, ...(await this.readSnapshot()) };
+      const running = (await db.workouts.toArray()).filter(w => !isFinished(w)).map(readWorkout);
+      return { snapshot, runningExerciseIds: runningExerciseIdsOf(running), runningWorkoutIds: new Set(running.map(w => w.id)) };
+    });
+  }
+
   /**
    * Stores an import result in ONE rw transaction: replaces exercises, FINISHED workouts, tombstones and the settings
    * row with `result`, verbatim (updatedAt is NOT stamped here). Running workouts are neither deleted nor overwritten;
@@ -291,13 +305,20 @@ export class FitnessRepository {
         }
       }
       const stored = await db.workouts.toArray();
-      const runningIds = new Set(stored.filter(w => !isFinished(w)).map(w => w.id));
+      const running = stored.filter(w => !isFinished(w));
+      const runningIds = new Set(running.map(w => w.id));
+      // Exercises a running workout uses survive in any case (also if it was created after `base` was read):
+      // re-added verbatim from the stored table, and no tombstone of the result may cover them.
+      const protectedIds = runningExerciseIdsOf(running.map(readWorkout));
+      const have = new Set(result.exercises.map(e => e.id));
+      const readd = (await db.exercises.toArray()).filter(e => protectedIds.has(e.id) && !have.has(e.id));
+      const deleted = result.deleted.filter(t => !(t.kind === 'exercise' && protectedIds.has(t.id)));
       await db.workouts.bulkDelete(stored.filter(isFinished).map(w => w.id));
       await db.workouts.bulkPut(result.workouts.filter(w => isFinished(w) && !runningIds.has(w.id)));
       await db.exercises.clear();
-      await db.exercises.bulkPut(result.exercises);
+      await db.exercises.bulkPut([...result.exercises, ...readd]);
       await db.tombstones.clear();
-      await db.tombstones.bulkPut(result.deleted);
+      await db.tombstones.bulkPut(deleted);
       await db.settings.clear();
       await db.settings.put({ ...result.settings, id: 1 });
     });

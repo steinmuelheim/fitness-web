@@ -5,6 +5,7 @@ import {
   dedupeById, mergeImport, parseExport, planImport, planReplace, replaceImport, toJson,
 } from './exportFile';
 import type { ExportFile } from './exportFile';
+import { mergeSync } from '../sync/merge';
 
 const NOW = '2026-12-01T00:00:00.000Z';
 const T = '2026-11-10T17:00:00.000Z';
@@ -305,5 +306,36 @@ describe('exportFile', () => {
       },
     };
     expect(err(JSON.stringify(v1))).toContain('ABS');
+  });
+});
+
+describe('replace keeps exercises of the running workout', () => {
+  const keep = new Set(['e1']);
+  const incoming = file({ exercises: [pushups], workouts: [], deleted: [{ kind: 'exercise', id: 'e1', deletedAt: T }] });
+  it('replaceImport_keepsExercisesUsedByRunningWorkout', () => {
+    const r = replaceImport(file({ exercises: [bench], workouts: [] }), incoming, NOW, { keepExerciseIds: keep });
+    expect(r.exercises.find((e) => e.id === 'e1')).toEqual(bench); // stored copy, not re-stamped
+    expect(r.exercises.find((e) => e.id === 'e2')!.updatedAt).toBe(NOW);
+    expect(r.deleted.some((t) => t.kind === 'exercise' && t.id === 'e1')).toBe(false);
+    // without the keep set it would be tombstoned
+    const plain = replaceImport(file({ exercises: [bench], workouts: [] }), incoming, NOW);
+    expect(plain.exercises.map((e) => e.id)).toEqual(['e2']);
+    expect(plain.deleted.some((t) => t.kind === 'exercise' && t.id === 'e1')).toBe(true);
+  });
+  it('planReplace_excludesKeptExercisesFromRemoveCount', () => {
+    const existing = file({ exercises: [bench, pushups], workouts: [] });
+    const inc = file({ exercises: [], workouts: [] });
+    expect(planReplace(existing, inc).removeExercises).toBe(2);
+    expect(planReplace(existing, inc, { keepExerciseIds: keep }).removeExercises).toBe(1);
+  });
+  it('parseExport_bom', () => {
+    expect(parseExport('\uFEFF' + toJson(file())).ok).toBe(true);
+  });
+  it('import_replace_syncDoesNotDeleteKeptExercises', () => {
+    const local = replaceImport(file({ exercises: [bench], workouts: [] }), file({ exercises: [pushups], workouts: [] }), NOW, { keepExerciseIds: keep });
+    const remote = { exercises: [bench], workouts: [], settings, deleted: [] };
+    const merged = mergeSync(local, remote);
+    expect(merged.exercises.map((e) => e.id).sort()).toEqual(['e1', 'e2']);
+    expect(local.deleted.filter((t) => t.kind === 'exercise')).toEqual([]);
   });
 });
