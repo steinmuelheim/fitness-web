@@ -6,6 +6,6 @@ describe('App', () => {
   it('rendert die Startseite', async () => {
     window.location.hash = '#/'
     render(<App />)
-    expect(await screen.findByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Diese Woche' })).toBeInTheDocument()
   })
 })

@@ -19,7 +19,7 @@ describe('AppRoot', () => {
     const repo = mkRepo()
     const ok = vi.spyOn(repo, 'seedIfEmpty')
     const a = renderApp(repo)
-    expect(await screen.findByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Diese Woche' })).toBeInTheDocument()
     expect(ok).toHaveBeenCalledTimes(1)
     expect(screen.queryByText('Startübungen konnten nicht angelegt werden')).toBeNull()
     a.unmount()
@@ -28,12 +28,12 @@ describe('AppRoot', () => {
     vi.spyOn(bad, 'seedIfEmpty').mockRejectedValue(new Error('quota'))
     renderApp(bad)
     expect(await screen.findByText('Startübungen konnten nicht angelegt werden')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Start (folgt)' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Diese Woche' })).toBeInTheDocument()
   })
 
   it('appRoot_rendersEachRoutePlaceholder', async () => {
     const cases: [string, string][] = [
-      ['/', 'Start (folgt)'], ['/training', 'Training (folgt)'], ['/schnell', 'Schnelleintrag (folgt)'],
+      ['/', 'Diese Woche'], ['/training', 'Training (folgt)'], ['/schnell', 'Schnelleintrag (folgt)'],
       ['/schnell/abc', 'Schnelleintrag (folgt)'], ['/trainings', 'Trainings (folgt)'],
       ['/trainings/abc', 'Training Details (folgt)'], ['/verlauf/xyz', 'Verlauf (folgt)'],
       ['/einstellungen', 'Einstellungen (folgt)'], ['/uebungen', 'Übungen (folgt)'],
