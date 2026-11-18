@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  AuthError, ConflictError, NetworkError, NotFoundError,
+  AuthError, ConfigError, ConflictError, NetworkError, NotFoundError, RateLimitError, ResponseError,
   createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type SyncConfig,
 } from './github';
 
@@ -250,9 +250,105 @@ describe('test()', () => {
   });
 });
 
+describe('hardening', () => {
+  it('noApiVersionHeader', async () => {
+    const { fn, calls } = fakeFetch([
+      json(200, { sha: 'a', encoding: 'base64', size: 1, content: encodeBase64Utf8('x') }),
+      json(200, { content: { sha: 'b' } }),
+      json(200, { permissions: { push: true } }), json(200, {}),
+    ]);
+    const gw = createGitHubGateway(cfg, TOKEN, fn);
+    await gw.getFile(); await gw.putFile('x', 'a', 'm'); await gw.test();
+    expect(calls).toHaveLength(4);
+    for (const c of calls) {
+      expect(Object.keys(c.headers).map(k => k.toLowerCase())).not.toContain('x-github-api-version');
+      expect(Object.keys(c.headers).sort()).toEqual(
+        c.method === 'PUT' ? ['Accept', 'Authorization', 'Content-Type'] : ['Accept', 'Authorization']);
+    }
+  });
+
+  it('getRequests_useNoStoreCache', async () => {
+    const seen: (RequestCache | undefined)[] = [];
+    const fn = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      seen.push(init?.cache);
+      return json(200, { sha: 'a', encoding: 'base64', size: 1, content: encodeBase64Utf8('x'), permissions: { push: true } });
+    }) as typeof fetch;
+    const gw = createGitHubGateway(cfg, TOKEN, fn);
+    await gw.getFile(); await gw.test();
+    expect(seen).toEqual(['no-store', 'no-store', 'no-store']);
+  });
+
+  it('invalidUtf8Body_isRejected_responseError', async () => {
+    const bad = btoa(String.fromCharCode(0x61, 0xff, 0xfe, 0x62));
+    const e = await caught(createGitHubGateway(cfg, TOKEN, fakeFetch([json(200, { sha: 'a', encoding: 'base64', size: 4, content: bad })]).fn).getFile());
+    expect(e).toBeInstanceOf(ResponseError);
+    expect((e as Error).name).toBe('ResponseError');
+    expect((e as Error).message).toBe('Antwort von GitHub ist ungültig.');
+    expect(() => decodeBase64Utf8(bad)).toThrow();
+  });
+
+  it('rawBodyInvalidUtf8_isRejected', async () => {
+    const e = await caught(createGitHubGateway(cfg, TOKEN, fakeFetch([
+      json(200, { sha: 'big', encoding: 'none', size: 2_000_000, content: '' }),
+      new Response(new Uint8Array([0x7b, 0xc3, 0x28, 0x7d]), { status: 200 }),
+    ]).fn).getFile());
+    expect(e).toBeInstanceOf(ResponseError);
+    // valid raw UTF-8 still works
+    const ok = fakeFetch([
+      json(200, { sha: 'big', encoding: 'none', size: 2_000_000, content: '' }),
+      new Response(new TextEncoder().encode('Größe 💪'), { status: 200 }),
+    ]);
+    expect(await createGitHubGateway(cfg, TOKEN, ok.fn).getFile()).toEqual({ content: 'Größe 💪', sha: 'big' });
+  });
+
+  it('status429_rateLimitError', async () => {
+    for (const run of [
+      (g: ReturnType<typeof createGitHubGateway>) => g.getFile(),
+      (g: ReturnType<typeof createGitHubGateway>) => g.putFile('x', null, 'm'),
+      (g: ReturnType<typeof createGitHubGateway>) => g.test(),
+    ]) {
+      const e = await caught(run(createGitHubGateway(cfg, TOKEN, fakeFetch([status(429)]).fn)));
+      expect(e).toBeInstanceOf(RateLimitError);
+      expect((e as Error).name).toBe('RateLimitError');
+      expect((e as Error).message).toBe('GitHub-Limit erreicht. Bitte später erneut versuchen.');
+    }
+  });
+
+  it('testConnection_notFoundMessage', async () => {
+    const e = await caught(createGitHubGateway(cfg, TOKEN, fakeFetch([status(404)]).fn).test());
+    expect(e).toBeInstanceOf(NotFoundError);
+    expect((e as Error).message).toBe('Repository nicht gefunden oder Token hat keinen Zugriff');
+    const c = await caught(createGitHubGateway(cfg, TOKEN, fakeFetch([status(422)]).fn).putFile('x', 's', 'm'));
+    expect((c as Error).message).toBe(
+      'Die Datei wurde zwischenzeitlich geändert oder GitHub hat die Änderung abgelehnt (z. B. geschützter Branch). Bitte erneut synchronisieren.');
+  });
+
+  it('gatewayRejectsInvalidConfig_configError_notNetworkError', async () => {
+    const fn = fakeFetch([]).fn;
+    const bad: [SyncConfig, string][] = [
+      [{ ...cfg, repo: 'a/b/c' }, TOKEN], [{ ...cfg, repo: '../x' }, TOKEN], [{ ...cfg, path: '/abs.json' }, TOKEN],
+      [{ ...cfg, path: 'a/../b' }, TOKEN], [{ ...cfg, branch: 'a b' }, TOKEN], [cfg, ''], [cfg, 'tok\nen'],
+    ];
+    for (const [c, t] of bad) {
+      const e = await caught((async () => createGitHubGateway(c, t, fn))());
+      expect(e).toBeInstanceOf(ConfigError);
+      expect(e).not.toBeInstanceOf(NetworkError);
+      expect((e as Error).name).toBe('ConfigError');
+    }
+  });
+
+  it('tokenWithNewlineOrSpaceOrUmlaut_isRejected', async () => {
+    for (const t of ['ghp_a\nb', 'ghp_a b', 'ghp_äb', ' ghp_ab', 'ghp_ab\n', 'ghp_\tab']) {
+      const e = await caught((async () => createGitHubGateway(cfg, t, fakeFetch([]).fn))());
+      expect(e).toBeInstanceOf(ConfigError);
+      expect(String((e as Error).message)).not.toContain(t.trim());
+    }
+  });
+});
+
 describe('url and headers', () => {
   it('urlAndHeaders_areExact', async () => {
-    const c: SyncConfig = { repo: 'mat thias/fit#ness', path: 'daten/fitness data?.json', branch: 'feature/sync #1' };
+    const c: SyncConfig = { repo: 'mat-thias/fit.ness', path: 'daten/fitness data?.json', branch: 'feature/sync#1' };
     const { fn, calls } = fakeFetch([
       status(404),
       json(201, { content: { sha: 'x' } }),
@@ -264,21 +360,21 @@ describe('url and headers', () => {
     await gw.putFile('a', null, 'm');
     await gw.test();
     expect(calls[0].url).toBe(
-      'https://api.github.com/repos/mat%20thias/fit%23ness/contents/daten/fitness%20data%3F.json?ref=feature%2Fsync%20%231',
+      'https://api.github.com/repos/mat-thias/fit.ness/contents/daten/fitness%20data%3F.json?ref=feature%2Fsync%231',
     );
     expect(calls[0].method).toBe('GET');
-    expect(calls[1].url).toBe('https://api.github.com/repos/mat%20thias/fit%23ness/contents/daten/fitness%20data%3F.json');
-    expect(JSON.parse(calls[1].body!).branch).toBe('feature/sync #1');
-    expect(calls[2].url).toBe('https://api.github.com/repos/mat%20thias/fit%23ness');
-    expect(calls[3].url).toBe('https://api.github.com/repos/mat%20thias/fit%23ness/branches/feature%2Fsync%20%231');
+    expect(calls[1].url).toBe('https://api.github.com/repos/mat-thias/fit.ness/contents/daten/fitness%20data%3F.json');
+    expect(JSON.parse(calls[1].body!).branch).toBe('feature/sync#1');
+    expect(calls[2].url).toBe('https://api.github.com/repos/mat-thias/fit.ness');
+    expect(calls[3].url).toBe('https://api.github.com/repos/mat-thias/fit.ness/branches/feature%2Fsync%231');
     for (const call of calls) {
       expect(call.headers.Authorization).toBe(`Bearer ${TOKEN}`);
-      expect(call.headers['X-GitHub-Api-Version']).toBe('2022-11-28');
+      expect(call.headers).not.toHaveProperty('X-GitHub-Api-Version');
       expect(call.headers.Accept).toBe('application/vnd.github+json');
     }
     // Leading/trailing slashes in path are not doubled.
     const f2 = fakeFetch([status(404)]);
-    await createGitHubGateway({ ...cfg, path: '/a//b.json/' }, TOKEN, f2.fn).getFile();
+    await createGitHubGateway({ ...cfg, path: 'a//b.json/' }, TOKEN, f2.fn).getFile();
     expect(f2.calls[0].url).toBe('https://api.github.com/repos/matthias/fitness-data/contents/a/b.json?ref=main');
   });
 });

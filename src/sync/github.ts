@@ -6,7 +6,8 @@
  * request bodies, response bodies or the original fetch error (no `cause`).
  */
 
-export interface SyncConfig { repo: string /* 'besitzer/name' */; path: string; branch: string }
+import { validateSyncConfig, type SyncConfig } from './config';
+export type { SyncConfig } from './config';
 
 export class AuthError extends Error {
   constructor(message = 'Token ungültig oder abgelaufen') { super(message); this.name = 'AuthError'; }
@@ -15,7 +16,18 @@ export class NotFoundError extends Error {
   constructor(message = 'Repository, Branch oder Datei nicht gefunden') { super(message); this.name = 'NotFoundError'; }
 }
 export class ConflictError extends Error {
-  constructor(message = 'Die Datei auf GitHub wurde zwischenzeitlich geändert') { super(message); this.name = 'ConflictError'; }
+  constructor(message = 'Die Datei wurde zwischenzeitlich geändert oder GitHub hat die Änderung abgelehnt (z. B. geschützter Branch). Bitte erneut synchronisieren.') { super(message); this.name = 'ConflictError'; }
+}
+export class RateLimitError extends Error {
+  constructor(message = 'GitHub-Limit erreicht. Bitte später erneut versuchen.') { super(message); this.name = 'RateLimitError'; }
+}
+/** GitHub answered with something unusable (e.g. invalid UTF-8). */
+export class ResponseError extends Error {
+  constructor(message = 'Antwort von GitHub ist ungültig.') { super(message); this.name = 'ResponseError'; }
+}
+/** The repo/path/branch/token handed to the gateway is malformed. Never mentions the values. */
+export class ConfigError extends Error {
+  constructor(message = 'Die Konfiguration für den Abgleich ist ungültig.') { super(message); this.name = 'ConfigError'; }
 }
 export class NetworkError extends Error {
   constructor(message = 'Keine Verbindung zu GitHub (offline?)') { super(message); this.name = 'NetworkError'; }
@@ -50,7 +62,7 @@ export function decodeBase64Utf8(b64: string): string {
   const bin = atob(b64.replace(/\s+/g, ''));
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder('utf-8').decode(bytes);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 const segments = (s: string): string[] => s.split('/').filter((p) => p.length > 0).map(encodeURIComponent);
@@ -59,9 +71,10 @@ type Op = 'get' | 'put' | 'repo' | 'branch';
 
 function errorFor(status: number, op: Op, branch: string): Error {
   if (status === 401) return new AuthError('Token ungültig oder abgelaufen');
+  if (status === 429) return new RateLimitError();
   if (status === 403) return new AuthError('Keine Berechtigung oder Limit erreicht');
   if (status === 404) {
-    if (op === 'repo') return new NotFoundError('Repository nicht gefunden');
+    if (op === 'repo') return new NotFoundError('Repository nicht gefunden oder Token hat keinen Zugriff');
     if (op === 'branch') return new NotFoundError(`Branch „${branch}“ nicht gefunden`);
     if (op === 'put') return new NotFoundError();
   }
@@ -70,6 +83,9 @@ function errorFor(status: number, op: Op, branch: string): Error {
 }
 
 export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typeof fetch = (...a) => fetch(...a)): GitHubGateway {
+  const checked = validateSyncConfig({ ...cfg, token });
+  // A token with surrounding whitespace is rejected as well (not silently trimmed): Headers would throw.
+  if (!checked.ok || checked.token !== token) throw new ConfigError();
   const repoUrl = `${API}/repos/${segments(cfg.repo).join('/')}`;
   const contentsUrl = `${repoUrl}/contents/${segments(cfg.path).join('/')}`;
   const branchUrl = `${repoUrl}/branches/${encodeURIComponent(cfg.branch)}`;
@@ -77,7 +93,6 @@ export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typ
   const headers = (accept: string, extra: Record<string, string> = {}): Record<string, string> => ({
     Accept: accept,
     Authorization: `Bearer ${token}`,
-    'X-GitHub-Api-Version': '2022-11-28',
     ...extra,
   });
 
@@ -95,17 +110,23 @@ export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typ
     try {
       v = await res.json();
     } catch {
-      throw new Error('GitHub-Fehler: ungültige Antwort');
+      throw new ResponseError();
     }
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('GitHub-Fehler: ungültige Antwort');
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new ResponseError();
     return v as Record<string, unknown>;
   }
 
-  async function readText(res: Response): Promise<string> {
+  async function readUtf8(res: Response): Promise<string> {
+    let buf: ArrayBuffer;
     try {
-      return await res.text();
+      buf = await res.arrayBuffer();
     } catch {
       throw new NetworkError();
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      throw new ResponseError();
     }
   }
 
@@ -116,7 +137,7 @@ export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typ
       if (res.status === 404) return null;
       if (!res.ok) throw errorFor(res.status, 'get', cfg.branch);
       const body = await readJson(res);
-      if (typeof body.sha !== 'string' || body.sha.length === 0) throw new Error('GitHub-Fehler: Pfad ist keine Datei');
+      if (typeof body.sha !== 'string' || body.sha.length === 0) throw new ResponseError();
       const sha = body.sha;
       const size = typeof body.size === 'number' ? body.size : 0;
       const raw = typeof body.content === 'string' ? body.content : '';
@@ -124,14 +145,14 @@ export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typ
         // > 1 MB: the JSON variant has no content; fetch the raw body.
         const res2 = await call(url, { method: 'GET', headers: headers(ACCEPT_RAW) });
         if (!res2.ok) throw errorFor(res2.status, 'get', cfg.branch);
-        return { content: await readText(res2), sha };
+        return { content: await readUtf8(res2), sha };
       }
-      if (body.encoding !== undefined && body.encoding !== 'base64') throw new Error('GitHub-Fehler: unbekannte Kodierung');
+      if (body.encoding !== undefined && body.encoding !== 'base64') throw new ResponseError();
       let content: string;
       try {
         content = decodeBase64Utf8(raw);
       } catch {
-        throw new Error('GitHub-Fehler: ungültige Antwort');
+        throw new ResponseError();
       }
       return { content, sha };
     },
@@ -147,7 +168,7 @@ export function createGitHubGateway(cfg: SyncConfig, token: string, fetchFn: typ
       if (!res.ok) throw errorFor(res.status, 'put', cfg.branch);
       const body = await readJson(res);
       const c = body.content as { sha?: unknown } | null | undefined;
-      if (!c || typeof c.sha !== 'string') throw new Error('GitHub-Fehler: ungültige Antwort');
+      if (!c || typeof c.sha !== 'string') throw new ResponseError();
       return { sha: c.sha };
     },
 

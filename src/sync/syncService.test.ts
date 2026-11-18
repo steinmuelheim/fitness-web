@@ -5,11 +5,12 @@ import { FitnessDb } from '../data/db';
 import { FitnessRepository } from '../data/repository';
 import { parseExport, toJson, type ExportFile } from '../data/exportFile';
 import type { SyncData } from './merge';
-import { AuthError, ConflictError, NetworkError, createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type GitHubGateway } from './github';
+import { AuthError, ConflictError, NetworkError, RateLimitError, ResponseError, createGitHubGateway, decodeBase64Utf8, encodeBase64Utf8, type GitHubGateway } from './github';
 import { runSync, SyncDataError } from './syncService';
 
 // ---------- helpers ----------
 
+const instant = async (): Promise<void> => {};
 const T = (m: number) => new Date(Date.UTC(2026, 10, 18, 10, m, 0, 0)).toISOString();
 
 class Clock {
@@ -32,7 +33,7 @@ function device(name: string, at = T(0)): Device {
   opened.push(db);
   const clock = new Clock(at);
   const repo = new FitnessRepository(db, clock.now);
-  return { name, db, repo, clock, sync: (gw) => runSync(repo, gw, name, clock.now) };
+  return { name, db, repo, clock, sync: (gw) => runSync(repo, gw, name, clock.now, { sleep: instant }) };
 }
 
 afterEach(async () => {
@@ -512,9 +513,10 @@ describe('runSync', () => {
     const scenarios: [number | 'offline', number | 'offline'][] = [
       [401, 201], [403, 201], [500, 201], ['offline', 201],
       [404, 401], [404, 403], [404, 404], [404, 409], [404, 422], [404, 500], [404, 'offline'],
+      [429, 201], [404, 429],
     ];
     for (const [g, p] of scenarios) {
-      errors.push(await caught(runSync(A.repo, createGitHubGateway(cfg, TOKEN, fake(g, p)), 'A', A.clock.now)));
+      errors.push(await caught(runSync(A.repo, createGitHubGateway(cfg, TOKEN, fake(g, p)), 'A', A.clock.now, { sleep: instant })));
     }
     for (const s of [401, 403, 404, 500, 200] as const) {
       errors.push(await caught(createGitHubGateway(cfg, TOKEN, fake(s)).test()));
@@ -526,7 +528,19 @@ describe('runSync', () => {
     }) as typeof fetch;
     errors.push(await caught(runSync(A.repo, createGitHubGateway(cfg, TOKEN, corrupt), 'A', A.clock.now)));
 
-    expect(errors).toHaveLength(scenarios.length + 6);
+    // Invalid UTF-8 body that contains the token.
+    const badUtf8 = (async (url: RequestInfo | URL) => {
+      urls.push(String(url));
+      const bytes = new Uint8Array([...new TextEncoder().encode(TOKEN), 0xff, 0xfe]);
+      let bin = ''; for (const b of bytes) bin += String.fromCharCode(b);
+      return resp(200, { sha: 's', encoding: 'base64', size: 10, content: btoa(bin) });
+    }) as typeof fetch;
+    const badErr = await caught(runSync(A.repo, createGitHubGateway(cfg, TOKEN, badUtf8), 'A', A.clock.now));
+    expect(badErr).toBeInstanceOf(ResponseError);
+    errors.push(badErr);
+    expect(errors.some(e => e instanceof RateLimitError)).toBe(true);
+
+    expect(errors).toHaveLength(scenarios.length + 7);
     for (const e of errors) {
       expect(e).toBeInstanceOf(Error);
       const err = e as Error & { cause?: unknown };
@@ -541,6 +555,58 @@ describe('runSync', () => {
       expect(b).not.toContain(TOKEN);
       expect(decodeBase64Utf8(JSON.parse(b).content)).not.toContain(TOKEN);
     }
+  });
+
+  it('emptyRemoteFile_isTreatedAsEmptyRemote_andOverwrittenWithSha', async () => {
+    for (const content of ['', ' \n\t ']) {
+      const gw = new FakeGateway();
+      gw.file = { content, sha: 'emptysha' };
+      const A = device('A', T(1));
+      await A.repo.saveWorkout(wo('w1'));
+      const r = await A.sync(gw);
+      expect(r.uploadedWorkouts).toBe(1);
+      expect(gw.log).toEqual(['get', 'put']);
+      expect(ids(gw.data().workouts)).toEqual(['w1']);
+      expect(gw.file!.sha).not.toBe('emptysha');
+    }
+    // Empty remote and empty local: still written (with the sha), no parse error.
+    const gw = new FakeGateway();
+    gw.file = { content: '', sha: 'e2' };
+    await device('B', T(1)).sync(gw);
+    expect(gw.log).toEqual(['get', 'put']);
+    expect(parseExport(gw.file!.content).ok).toBe(true);
+  });
+
+  it('conflictRetries_waitBackoff_injectedSleep', async () => {
+    const gw = new FakeGateway();
+    const A = device('A', T(1));
+    await A.repo.saveWorkout(wo('w1'));
+    const delays: number[] = [];
+    gw.forcedConflicts = 2;
+    await runSync(A.repo, gw, 'A', A.clock.now, { sleep: async (ms) => { delays.push(ms); } });
+    expect(delays).toEqual([400, 1200]);
+    // Custom delays; exhausted attempts do not wait after the last failure.
+    const d2: number[] = [];
+    await A.repo.saveWorkout(wo('w2'));
+    gw.forcedConflicts = 3;
+    const e = await caught(runSync(A.repo, gw, 'A', A.clock.now, { sleep: async (ms) => { d2.push(ms); }, backoffMs: [5, 7] }));
+    expect(e).toBeInstanceOf(ConflictError);
+    expect(d2).toEqual([5, 7]);
+  });
+
+  it('noBackoffForOtherErrors', async () => {
+    const A = device('A', T(1));
+    await A.repo.saveWorkout(wo('w1'));
+    const sleep = vi.fn(async () => {});
+    for (const err of [new AuthError(), new NetworkError(), new RateLimitError()]) {
+      const gw = new FakeGateway();
+      gw.putFile = async () => { throw err; };
+      expect(await caught(runSync(A.repo, gw, 'A', A.clock.now, { sleep }))).toBe(err);
+    }
+    const bad = new FakeGateway();
+    bad.file = { content: 'not json', sha: 'x' };
+    expect(await caught(runSync(A.repo, bad, 'A', A.clock.now, { sleep }))).toBeInstanceOf(SyncDataError);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it('networkOffline_reportsNetworkError', async () => {

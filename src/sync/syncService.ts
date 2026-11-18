@@ -11,7 +11,11 @@ export class SyncDataError extends Error {
   constructor(message: string) { super(message); this.name = 'SyncDataError'; }
 }
 
-const MAX_ATTEMPTS = 3;
+export const MAX_ATTEMPTS = 3;
+export const DEFAULT_BACKOFF_MS = [400, 1200];
+const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+export interface RunSyncOptions { sleep?: (ms: number) => Promise<void>; backoffMs?: number[] }
 export const LAST_SYNC_AT = 'lastSyncAt';
 
 const ms = (iso: string): number => {
@@ -61,7 +65,10 @@ export async function runSync(
   gateway: GitHubGateway,
   deviceName: string,
   now: () => Date = () => new Date(),
+  opts: RunSyncOptions = {},
 ): Promise<SyncResult> {
+  const sleep = opts.sleep ?? realSleep;
+  const backoff = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
   const downloaded = new Set<string>();
   for (let attempt = 1; ; attempt++) {
     const snapshot = await repo.syncSnapshot();
@@ -69,7 +76,8 @@ export async function runSync(
 
     let remote: SyncData = emptyRemote();
     let remoteJson: string | null = null;
-    if (remoteFile) {
+    // An existing but empty file counts as an empty remote; its sha is still used for the PUT.
+    if (remoteFile && remoteFile.content.trim() !== '') {
       const parsed = parseExport(remoteFile.content);
       if (!parsed.ok) throw new SyncDataError(`Die Sync-Datei auf GitHub ist ungültig: ${parsed.error}`);
       remote = parsed.file;
@@ -89,7 +97,10 @@ export async function runSync(
       try {
         await gateway.putFile(out.json, remoteFile?.sha ?? null, `Sync ${deviceName} ${now().toISOString()}`);
       } catch (e) {
-        if (e instanceof ConflictError && attempt < MAX_ATTEMPTS) continue;
+        if (e instanceof ConflictError && attempt < MAX_ATTEMPTS) {
+          await sleep(backoff[attempt - 1] ?? backoff[backoff.length - 1] ?? 0);
+          continue;
+        }
         throw e;
       }
       uploaded = newerThan(merged.workouts, remote.workouts).length;
