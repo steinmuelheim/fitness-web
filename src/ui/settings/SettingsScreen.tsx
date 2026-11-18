@@ -2,6 +2,7 @@ import { ROUTES, useGuardedNavigate } from '../../app/nav';
 import { GROUP_META, MUSCLE_GROUPS, SECTION_LABEL, type Section } from '../../domain/model';
 import { Banner } from '../workout/parts';
 import { useState } from 'react';
+import { StorageStatus } from '../../pwa/StorageStatus';
 import { DataSection } from './DataSection';
 import { SyncSection, type SyncSectionProps } from './SyncSection';
 import { Stepper } from './Stepper';
@@ -67,6 +68,7 @@ export default function SettingsScreen({ gatewayFactory }: { gatewayFactory?: Sy
           </section>
           <section className="settings-section" data-testid="section_data" aria-labelledby="h_data">
             <h2 id="h_data">Daten sichern</h2>
+            <StorageStatus />
             <DataSection externalBusy={syncBusy} onBusyChange={setDataBusy} />
           </section>
           <section className="settings-section" data-testid="section_sync" aria-labelledby="h_sync">

@@ -1,0 +1,14 @@
+.pwa-region {
+  --pwa-banner-bg: #0f3350;
+  --pwa-banner-text: #ececec;
+  --pwa-btn-bg: #7cc4ff;
+  --pwa-btn-text: #0b0b0b;
+  flex: 0 0 auto;
+}
+.pwa-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--pwa-banner-bg); color: var(--pwa-banner-text); font-weight: 600; }
+.pwa-text { min-width: 0; overflow-wrap: anywhere; }
+.pwa-btn { min-width: 48px; min-height: 48px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--pwa-btn-bg); color: var(--pwa-btn-text); font-weight: 700; touch-action: manipulation; }
+
+.storage-box { margin: 8px 0 12px; }
+.storage-status { margin: 0 0 4px; color: var(--text); font-weight: 600; }
+.storage-hint { margin: 0; color: var(--text-muted); font-size: 0.875rem; overflow-wrap: anywhere; }

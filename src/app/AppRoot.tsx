@@ -3,8 +3,10 @@ import { HashRouter } from 'react-router-dom';
 import '../ui/theme.css';
 import { useRepo } from './RepoContext';
 import { AppRoutes } from './routes';
+import { requestPersistentStorage, type StorageLike } from '../pwa/persistentStorage';
+import { UpdateBanner } from '../pwa/UpdateBanner';
 
-export default function AppRoot() {
+export default function AppRoot({ storage }: { storage?: StorageLike } = {}) {
   const repo = useRepo();
   const [seedFailed, setSeedFailed] = useState(false);
   const seeded = useRef(false);
@@ -12,7 +14,8 @@ export default function AppRoot() {
   useEffect(() => {
     if (seeded.current) return;
     seeded.current = true;
-    // TODO(Task 18): request persistent storage here (navigator.storage.persist()) - single call site.
+    // Single call site: ask the browser to keep our data (fire-and-forget; never throws, no repeated prompts).
+    void requestPersistentStorage(storage).catch(() => {});
     void (async () => {
       try {
         await repo.seedIfEmpty();
@@ -24,6 +27,7 @@ export default function AppRoot() {
 
   return (
     <div className="app-root" data-testid="app-root">
+      <UpdateBanner />
       {seedFailed && <p className="app-notice" role="status">Startübungen konnten nicht angelegt werden</p>}
       <div className="app-content">
         <HashRouter>

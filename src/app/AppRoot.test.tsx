@@ -65,3 +65,23 @@ describe('AppRoot', () => {
     expect(screen.getByTestId('app-root')).toHaveClass('app-root')
   })
 })
+
+describe('AppRoot persistent storage', () => {
+  it('persistentStorage_calledOnceAtStart', async () => {
+    window.location.hash = '#/'
+    const storage = { persisted: vi.fn(async () => false), persist: vi.fn(async () => true) }
+    const repo = mkRepo()
+    const r = render(<RepoProvider repository={repo}><AppRoot storage={storage} /></RepoProvider>)
+    expect(await screen.findByRole('heading', { name: 'Diese Woche' })).toBeInTheDocument()
+    r.rerender(<RepoProvider repository={repo}><AppRoot storage={storage} /></RepoProvider>)
+    expect(storage.persist).toHaveBeenCalledTimes(1)
+  })
+
+  it('persistentStorage_throwingStorage_doesNotCrashStart', async () => {
+    window.location.hash = '#/'
+    const storage = { persisted: vi.fn(async () => { throw new Error('x') }), persist: vi.fn(async () => { throw new Error('y') }) }
+    renderApp(mkRepo())
+    render(<RepoProvider repository={mkRepo()}><AppRoot storage={storage} /></RepoProvider>)
+    expect((await screen.findAllByRole('heading', { name: 'Diese Woche' })).length).toBeGreaterThan(0)
+  })
+})
