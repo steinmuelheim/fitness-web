@@ -35,7 +35,7 @@ describe('AppRoot', () => {
     const cases: [string, string][] = [
       ['/', 'Diese Woche'], ['/training', 'Training'], ['/schnell', 'Training als erledigt eintragen'],
       ['/schnell/abc', 'Eintrag bearbeiten'], ['/trainings', 'Trainings'],
-      ['/trainings/abc', 'Training bearbeiten'], ['/verlauf/xyz', 'Verlauf (folgt)'],
+      ['/trainings/abc', 'Training bearbeiten'],
       ['/einstellungen', 'Einstellungen (folgt)'], ['/uebungen', 'Übungen (folgt)'],
     ]
     for (const [path, title] of cases) {
@@ -44,6 +44,12 @@ describe('AppRoot', () => {
       expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
       r.unmount()
     }
+  })
+
+  it('appRoot_rendersExerciseHistoryRoute', async () => {
+    window.location.hash = '#/verlauf/xyz'
+    renderApp(mkRepo())
+    expect(await screen.findByText('Übung nicht gefunden')).toBeInTheDocument()
   })
 
   it('rootAppliesSafeAreaPadding', () => {
