@@ -12,7 +12,9 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "noEmit": true,
-    "types": ["vite/client", "node"]
+    "allowJs": true,
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client", "node", "vite-plugin-pwa/vanillajs"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts", "pwa.config.ts", "scripts"]
 }
