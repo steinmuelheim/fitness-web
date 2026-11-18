@@ -369,3 +369,47 @@ describe('sync support', () => {
     expect((await repo.workoutsNow()).find(w => w.id === 'done')?.sets).toHaveLength(3);
   });
 });
+
+describe('writeOwnWorkout', () => {
+  it('writeOwnWorkout_running_writesOnlyWhileStoredIsRunning', async () => {
+    const later = new Date('2026-11-18T10:00:00.000Z');
+    const r2 = new FitnessRepository(db, () => later);
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    const next = workout('run', { finishedAt: null, sets: [] });
+    expect(await r2.writeOwnWorkout('run', 'running', next)).toBe('written');
+    const stored = (await repo.workoutsNow())[0];
+    expect(stored.sets).toEqual([]);
+    expect(stored.updatedAt).toBe(later.toISOString());
+    // finishing via the guarded write works once; afterwards the stored copy is finished
+    expect(await repo.writeOwnWorkout('run', 'running', workout('run'))).toBe('written');
+    expect(await repo.writeOwnWorkout('run', 'running', workout('run', { finishedAt: null }))).toBe('mismatch');
+    expect((await repo.workoutsNow())[0].finishedAt).toBe(t1);
+    expect(await repo.writeOwnWorkout('gone', 'running', workout('gone', { finishedAt: null }))).toBe('missing');
+    expect(await repo.workoutsNow()).toHaveLength(1);
+  });
+
+  it('writeOwnWorkout_finished_neverWritesRunningOrMissing', async () => {
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    expect(await repo.writeOwnWorkout('run', 'finished', workout('run'))).toBe('mismatch');
+    expect(await repo.writeOwnWorkout('none', 'finished', workout('none'))).toBe('missing');
+    expect((await repo.workoutsNow()).map(w => [w.id, w.finishedAt])).toEqual([['run', null]]);
+  });
+
+  it('writeOwnWorkout_delete_tombstoneOnlyForFinished', async () => {
+    await repo.saveWorkout(workout('run', { finishedAt: null }));
+    await repo.saveWorkout(workout('done', { startedAt: t1 }));
+    expect(await repo.writeOwnWorkout('done', 'running', null)).toBe('mismatch');
+    expect(await repo.writeOwnWorkout('run', 'running', null)).toBe('written');
+    expect(await repo.writeOwnWorkout('run', 'running', null)).toBe('missing');
+    expect(await db.tombstones.toArray()).toEqual([]);
+    expect(await repo.writeOwnWorkout('done', 'finished', null)).toBe('written');
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'done', deletedAt: NOW_ISO }]);
+    expect(await repo.workoutsNow()).toEqual([]);
+  });
+
+  it('writeOwnWorkout_rejectsForeignId', async () => {
+    await repo.saveWorkout(workout('a', { finishedAt: null }));
+    await expect(repo.writeOwnWorkout('a', 'running', workout('b', { finishedAt: null }))).rejects.toThrow();
+    expect((await repo.workoutsNow()).map(w => w.id)).toEqual(['a']);
+  });
+});

@@ -149,6 +149,29 @@ export class FitnessRepository {
     });
   }
 
+  /**
+   * Guarded write for an open workout screen, in ONE rw transaction: only if the stored workout `id` exists and
+   * is running (`expect: 'running'`) or finished (`'finished'`), it is replaced by `next` (updatedAt stamped) or,
+   * with `next === null`, deleted (tombstone only if the stored copy is finished). Otherwise nothing is written,
+   * so a screen can never resurrect a workout that was finished or deleted elsewhere (other tab, sync).
+   */
+  async writeOwnWorkout(id: string, expect: 'running' | 'finished', next: Workout | null): Promise<'written' | 'missing' | 'mismatch'> {
+    if (next !== null && next.id !== id) throw new Error('writeOwnWorkout: id mismatch');
+    return this.db.transaction('rw', this.db.workouts, this.db.tombstones, async () => {
+      const stored = await this.db.workouts.get(id);
+      if (!stored) return 'missing';
+      const finished = isFinished(stored);
+      if (finished !== (expect === 'finished')) return 'mismatch';
+      if (next === null) {
+        await this.db.workouts.delete(id);
+        if (finished) await this.db.tombstones.put({ kind: 'workout', id, deletedAt: this.stamp() });
+      } else {
+        await this.db.workouts.put({ ...next, updatedAt: this.stamp() });
+      }
+      return 'written';
+    });
+  }
+
   exerciseCount(): Promise<number> { return this.db.exercises.count(); }
 
   async replaceAll(data: { exercises: Exercise[]; workouts: Workout[]; settings: Settings; tombstones: Tombstone[] }): Promise<void> {
