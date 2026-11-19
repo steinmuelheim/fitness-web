@@ -255,4 +255,49 @@ describe('mergeSync', () => {
     expect(r2.exercises).toEqual([]);
     expect(r2.workouts.map((w) => w.id)).toEqual(['x']);
   });
+
+  it('mergeSync_exerciseTombstone_ignoredWhenSurvivingWorkoutReferencesIt', () => {
+    const set = { id: 's', exerciseId: 'x', weightKg: 80, reps: 5, done: true };
+    // remote deleted exercise x; local has a finished workout that uses x (in its sets) and one that only orders y
+    const local = data({
+      exercises: [ex('x', T(1)), ex('y', T(1)), ex('z', T(1))],
+      workouts: [wo('w-sets', T(2), { exerciseOrder: ['x'], sets: [set] }), wo('w-order', T(2), { exerciseOrder: ['y'] })],
+    });
+    const remote = data({ deleted: [tomb('exercise', 'x', T(5)), tomb('exercise', 'y', T(5)), tomb('exercise', 'z', T(5))] });
+    for (const r of [mergeSync(local, remote), mergeSync(remote, local)]) {
+      expect(r.exercises.map((e) => e.id)).toEqual(['x', 'y']); // z had no reference: deleted
+      expect(r.deleted).toEqual([tomb('exercise', 'z', T(5))]); // the ignored tombstones are dropped
+    }
+    // the workout arrives from the other side: same result
+    const r2 = mergeSync(data({ exercises: [ex('x', T(1))], deleted: [tomb('exercise', 'x', T(5))] }),
+      data({ workouts: [wo('w', T(2), { exerciseOrder: ['x'], sets: [set] })] }));
+    expect(r2.exercises.map((e) => e.id)).toEqual(['x']);
+    expect(r2.deleted).toEqual([]);
+    // a reference from a deleted workout does not count
+    const r3 = mergeSync(data({ exercises: [ex('x', T(1))], workouts: [wo('w', T(2), { exerciseOrder: ['x'], sets: [set] })] }),
+      data({ deleted: [tomb('exercise', 'x', T(5)), tomb('workout', 'w', T(5))] }));
+    expect(r3.exercises).toEqual([]);
+    expect(r3.workouts).toEqual([]);
+    // a RUNNING workout is not part of the merge (the repository protects it, see applySyncResult)
+    const r4 = mergeSync(data({ exercises: [ex('x', T(1))], workouts: [wo('run', T(2), { finishedAt: null, exerciseOrder: ['x'] })] }),
+      data({ deleted: [tomb('exercise', 'x', T(5))] }));
+    expect(r4.exercises).toEqual([]);
+    // idempotent
+    const once = mergeSync(local, remote);
+    expect(mergeSync(once, once)).toEqual(once);
+  });
+
+  it('mergeSync_exerciseTombstone_appliedWhenNoReference', () => {
+    const r = mergeSync(
+      data({ exercises: [ex('x', T(1)), ex('y', T(1))], workouts: [wo('w', T(2), { exerciseOrder: ['y'] })] }),
+      data({ deleted: [tomb('exercise', 'x', T(5))] }),
+    );
+    expect(r.exercises.map((e) => e.id)).toEqual(['y']);
+    expect(r.deleted).toEqual([tomb('exercise', 'x', T(5))]);
+    // a WORKOUT tombstone is never kept alive by references
+    const r2 = mergeSync(data({ workouts: [wo('w', T(1), { exerciseOrder: ['x'] })] }), data({ deleted: [tomb('workout', 'w', T(5))] }));
+    expect(r2.workouts).toEqual([]);
+    expect(r2.deleted).toEqual([tomb('workout', 'w', T(5))]);
+  });
 });
+

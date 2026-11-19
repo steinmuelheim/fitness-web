@@ -750,4 +750,63 @@ describe('applySyncResult', () => {
     expect(await A.repo.getSecret('pat')).toBe('ghp_x');
     expect(await A.repo.getMeta('lastSyncAt')).toBe(T(0));
   });
+
+  it('applySyncResult_keepsExerciseUsedByRunningWorkout', async () => {
+    const A = device('A', T(1));
+    await A.repo.saveExercise(ex('e1'));
+    await A.repo.saveExercise(ex('e2'));
+    await A.repo.saveExercise(ex('e3'));
+    // running workout: e1 in its sets, e2 only in its order; e3 unused
+    await A.repo.saveWorkout(wo('run', { finishedAt: null, exerciseOrder: ['e1', 'e2'] }));
+    const stored = await A.repo.exercisesNow();
+    const snap = await A.repo.syncSnapshot();
+    await A.repo.applySyncResult(snap, {
+      ...snap,
+      exercises: [ex('e2', { name: 'umbenannt', updatedAt: T(9) })],
+      deleted: [
+        { kind: 'exercise', id: 'e1', deletedAt: T(9) },
+        { kind: 'exercise', id: 'e3', deletedAt: T(9) },
+      ],
+    });
+    const s = await state(A);
+    // e1 and e2 are kept as stored (neither deleted nor overwritten), e3 is deleted
+    expect(s.exercises).toEqual(stored.filter((e) => e.id !== 'e3'));
+    expect(s.deleted).toEqual([{ kind: 'exercise', id: 'e3', deletedAt: T(9) }]); // no tombstone for e1
+    expect(s.running).toHaveLength(1);
+  });
+
+  it('sync_endToEnd_tombstonedExerciseUsedByRunningWorkout_survives', async () => {
+    const gw = new FakeGateway();
+    const A = device('A', T(1));
+    const B = device('B', T(1));
+    await A.repo.saveExercise(ex('e1'));
+    await A.sync(gw);
+    await B.sync(gw);
+    // B starts a workout with e1 (running); A deletes e1 and syncs the tombstone
+    B.clock.set(T(2));
+    await B.repo.saveWorkout(wo('wb', { finishedAt: null }));
+    A.clock.set(T(3));
+    await A.db.transaction('rw', A.db.exercises, A.db.tombstones, async () => {
+      await A.db.exercises.delete('e1');
+      await A.db.tombstones.put({ kind: 'exercise', id: 'e1', deletedAt: T(3) });
+    });
+    await A.sync(gw);
+    B.clock.set(T(4));
+    await B.sync(gw);
+    expect(ids(await B.repo.exercisesNow())).toEqual(['e1']); // the running workout keeps its exercise
+    expect((await state(B)).deleted).toEqual([]);
+    // B finishes the workout and syncs: the finished workout keeps e1 alive everywhere
+    B.clock.set(T(5));
+    const run = (await localWorkout(B, 'wb'))!;
+    await B.repo.saveWorkout({ ...run, finishedAt: T(5) });
+    await B.sync(gw);
+    expect(ids(gw.data().exercises)).toEqual(['e1']);
+    expect(gw.data().deleted).toEqual([]);
+    expect(ids(await B.repo.exercisesNow())).toEqual(['e1']);
+    A.clock.set(T(6));
+    await A.sync(gw);
+    expect(ids(await A.repo.exercisesNow())).toEqual(['e1']); // back on A, its sets count again
+    expect((await state(A)).deleted).toEqual([]);
+  });
 });
+

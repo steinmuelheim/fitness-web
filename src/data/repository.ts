@@ -380,6 +380,9 @@ export class FitnessRepository {
    * - A finished entry is deleted only if the snapshot saw it unchanged and it is absent from `merged`.
    * - Settings are written only if unchanged since the snapshot.
    * - Tombstones: stored ∪ merged (newer deletedAt wins), minus those whose entry was written and is newer.
+   * - Exercises referenced by a stored running workout are locked: never deleted or overwritten, and their
+   *   exercise tombstones are dropped (Ruling 19). An exercise that a merged workout references is written even
+   *   if a stored tombstone covers it (mergeSync dropped that tombstone), and the stored tombstone is dropped.
    */
   async applySyncResult(snapshot: SyncData, merged: SyncData): Promise<void> {
     const { db } = this;
@@ -410,7 +413,8 @@ export class FitnessRepository {
           const unchanged = was ? cur !== undefined && cur.updatedAt === was.updatedAt : cur === undefined;
           if (!unchanged) continue;
           const t = tombs.get(tombKey(kind, e.id));
-          if (t && ms(e.updatedAt) <= ms(t.deletedAt)) continue;
+          const referenced = kind === 'exercise' && mergedRefs.has(e.id);
+          if (t && !referenced && ms(e.updatedAt) <= ms(t.deletedAt)) continue;
           put.push(structuredClone(e));
           written.set(tombKey(kind, e.id), e.updatedAt);
         }
@@ -423,11 +427,18 @@ export class FitnessRepository {
         return { put, del };
       };
 
-      const ex = plan<Exercise>('exercise', curEx, snapshot.exercises, merged.exercises, () => false);
+      // Ruling 19: an exercise used by a stored RUNNING workout is never deleted or replaced here (stored copy kept)
+      // and no tombstone may cover it; the finished workout will keep it at a later sync (mergeSync).
+      const runningRefs = exerciseIdsOf(curWo.filter(w => !isFinished(w)).map(readWorkout));
+      // Exercises that mergeSync kept alive because a merged workout uses them: a stored tombstone must not block them.
+      const mergedRefs = exerciseIdsOf(merged.workouts.map(readWorkout));
+      const ex = plan<Exercise>('exercise', curEx, snapshot.exercises, merged.exercises, e => runningRefs.has(e.id));
       const wo = plan<Workout>('workout', curWo, snapshot.workouts, merged.workouts, w => !isFinished(w));
 
       const finalTombs = [...tombs.values()].filter(t => {
+        if (t.kind === 'exercise' && runningRefs.has(t.id)) return false;
         const at = written.get(tombKey(t.kind, t.id));
+        if (t.kind === 'exercise' && at !== undefined && mergedRefs.has(t.id)) return false; // written above, kept alive
         return at === undefined || ms(at) <= ms(t.deletedAt);
       });
 

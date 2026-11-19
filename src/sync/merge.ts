@@ -37,39 +37,64 @@ function unionTombstones(local: Tombstone[], remote: Tombstone[]): Map<string, T
   return out;
 }
 
-/** Applies tombstones of one kind. Returns surviving entries; records tombstones to drop. */
+/**
+ * Applies tombstones of one kind. Returns surviving entries; records tombstones to drop. Tombstones for ids in
+ * `keep` are never applied and are dropped as well (see mergeSync).
+ */
 function applyTombstones<T extends { id: string; updatedAt: string }>(
   kind: Tombstone['kind'],
   entries: Map<string, T>,
   tombs: Map<string, Tombstone>,
   dropped: Set<string>,
+  keep: ReadonlySet<string> = new Set(),
 ): T[] {
   const out: T[] = [];
   for (const e of entries.values()) {
     const t = tombs.get(tombKey({ kind, id: e.id }));
-    if (t && ms(e.updatedAt) <= ms(t.deletedAt)) continue;
+    if (t && !keep.has(e.id) && ms(e.updatedAt) <= ms(t.deletedAt)) continue;
     if (t) dropped.add(tombKey(t));
     out.push(e);
+  }
+  for (const id of keep) {
+    const k = tombKey({ kind, id });
+    if (tombs.has(k)) dropped.add(k);
   }
   return out;
 }
 
+/** Every exercise id a workout refers to (order and sets). */
+export function referencedExerciseIds(workouts: readonly Workout[]): Set<string> {
+  const ids = new Set<string>();
+  for (const w of workouts) {
+    for (const id of w.exerciseOrder) ids.add(id);
+    for (const s of w.sets) ids.add(s.exerciseId);
+  }
+  return ids;
+}
+
+/**
+ * Merges local and remote data: union by id, newer updatedAt wins (tie keeps local), tombstones delete entries not
+ * newer than them. Running workouts are ignored. An exercise tombstone is NOT applied (and dropped from the result)
+ * while any surviving workout of the result references that exercise (Ruling 19): a workout never loses its
+ * exercise because another device deleted it.
+ */
 export function mergeSync(local: SyncData, remote: SyncData): SyncData {
   const finished = (ws: Workout[]) => ws.filter((w) => w.finishedAt !== null);
   const tombs = unionTombstones(local.deleted, remote.deleted);
   const dropped = new Set<string>();
 
-  const exercises = applyTombstones<Exercise>(
-    'exercise',
-    unionNewer(local.exercises, remote.exercises),
-    tombs,
-    dropped,
-  );
   const workouts = applyTombstones<Workout>(
     'workout',
     unionNewer(finished(local.workouts), finished(remote.workouts)),
     tombs,
     dropped,
+  );
+  const exercises = applyTombstones<Exercise>(
+    'exercise',
+    unionNewer(local.exercises, remote.exercises),
+    tombs,
+    dropped,
+    referencedExerciseIds(workouts),
   );
 
   const settings: Settings = ms(remote.settings.updatedAt) > ms(local.settings.updatedAt) ? remote.settings : local.settings;
