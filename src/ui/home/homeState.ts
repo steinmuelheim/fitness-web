@@ -1,5 +1,5 @@
 import { anyTrainingDays } from '../../domain/counting';
-import type { Exercise, LocalDate, Settings, Workout } from '../../domain/model';
+import { newestRunning, type Exercise, type LocalDate, type Settings, type Workout } from '../../domain/model';
 import { bestsByWeight, type WeightBest } from '../../domain/records';
 import { restStatus, type RestStatus } from '../../domain/restDay';
 import { weekCards, type GroupCard } from '../../domain/weekStatus';
@@ -29,7 +29,8 @@ export function computeHomeState(
     const allWeights = bestsByWeight(ex, workouts);
     if (allWeights.length > 0) records.push({ exercise: ex, top: allWeights[0], allWeights });
   }
-  const running = workouts.find((w) => w.finishedAt === null);
+  // the same one /training resumes: newest by startedAt (then id)
+  const running = newestRunning(workouts) ?? undefined;
   return {
     cards: weekCards(today, workouts, byId, settings),
     rest: restStatus(today, anyTrainingDays(workouts), settings.minRestDaysPerWeek),

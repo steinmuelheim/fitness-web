@@ -119,6 +119,20 @@ describe('computeHomeState', () => {
     expect(state(ws).runningSince).toBe(mon)
     expect(state(ws, [bench], mon).runningSince).toBeNull()
   })
+  it('runningSince_usesNewestRunningWorkout', () => {
+    const run = (id: string, date: string, startedAt: string): Workout => ({ ...workout(id, date, [], false), startedAt })
+    // workoutsNow() delivers them sorted by start ascending: the OLD one comes first
+    const older = run('a-old', mon, '2026-11-09T10:00:00.000Z')
+    const newer = run('z-new', today, '2026-11-12T08:00:00.000Z')
+    expect(state([older, newer]).runningSince).toBeNull() // /training resumes the newer one (today)
+    expect(state([newer, older]).runningSince).toBeNull()
+    const newerButOld = run('z-new', tue, '2026-11-10T08:00:00.000Z')
+    expect(state([older, newerButOld]).runningSince).toBe(tue)
+    // same start: the smaller id wins (same rule as the repository)
+    const twin = run('b', mon, '2026-11-09T10:00:00.000Z')
+    expect(state([twin, { ...older, date: wed }]).runningSince).toBe(wed)
+  })
+
   it('runningSince_onlyWhenOlderThanToday', () => {
     const ws = [workout('r', today, sets('bench', 80, 8, 1), false)]
     expect(state(ws).runningSince).toBeNull()
