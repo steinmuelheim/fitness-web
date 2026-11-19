@@ -114,7 +114,7 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     </>
   );
   return (
-    <WorkoutEditorShell commits={commits} state={state} controller={controller} showUnknown={false}
+    <WorkoutEditorShell commits={commits} state={state} controller={controller}
       header={header} footer={footer} snackbarMs={snackbarMs} nowMs={nowMs} />
   );
 }

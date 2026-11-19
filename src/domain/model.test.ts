@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EPOCH, GROUP_META, MUSCLE_GROUPS, SECTION_LABEL, defaultSettings } from './model';
+import { EPOCH, GROUP_META, MUSCLE_GROUPS, SECTION_LABEL, defaultSettings, newestRunning, type Workout } from './model';
 
 describe('model', () => {
   it('defaultSettings_haveSpecValues', () => {
@@ -30,5 +30,21 @@ describe('model', () => {
     expect(sec('PULL')).toEqual(['BACK', 'BICEPS', 'NECK']);
     expect(sec('LEGS_CORE')).toEqual(['LEGS', 'CALVES', 'ABS']);
     expect(SECTION_LABEL).toEqual({ PUSH: 'Push', PULL: 'Pull', LEGS_CORE: 'Beine & Core' });
+  });
+});
+
+describe('newestRunning', () => {
+  const w = (id: string, startedAt: string, finishedAt: string | null = null): Workout =>
+    ({ id, date: startedAt.slice(0, 10), startedAt, finishedAt, exerciseOrder: [], sets: [], quick: null, updatedAt: startedAt });
+  it('newestRunning_latestStartThenSmallestId_ignoresFinished', () => {
+    const a = w('a', '2026-11-10T10:00:00.000Z');
+    const b = w('b', '2026-11-11T10:00:00.000Z');
+    const fin = w('f', '2026-11-12T10:00:00.000Z', '2026-11-12T11:00:00.000Z');
+    expect(newestRunning([a, b, fin])).toBe(b);
+    expect(newestRunning([b, a])).toBe(b);
+    const b2 = w('a2', '2026-11-11T10:00:00.000Z');
+    expect(newestRunning([b, b2])).toBe(b2);
+    expect(newestRunning([b2, b])).toBe(b2);
+    expect(newestRunning([fin])).toBeNull();
   });
 });

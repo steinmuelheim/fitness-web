@@ -3,7 +3,7 @@ import {
   GROUP_META, MUSCLE_GROUPS, SECTION_LABEL, type Section,
 } from '../../domain/model';
 import { Banner } from '../workout/parts';
-import { canSave } from './quickEntry';
+import { canSave, NOTE_MAX_LENGTH } from './quickEntry';
 import { useQuickEntry } from './useQuickEntry';
 import './quick.css';
 
@@ -23,6 +23,9 @@ export default function QuickEntryScreen({ now, newId }: QuickEntryScreenProps =
     <main className="quick">
       <h1>{id === undefined ? 'Training als erledigt eintragen' : 'Eintrag bearbeiten'}</h1>
       {state.notFound && <Banner tone="error" testId="quick_not_found">Eintrag nicht gefunden</Banner>}
+      {state.conflict && (
+        <Banner tone="error" testId="quick_conflict">Dieser Eintrag wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.</Banner>
+      )}
       {state.saveError && <Banner tone="error" testId="quick_save_error">Speichern fehlgeschlagen. Bitte erneut versuchen.</Banner>}
       <form className="quick-form" onSubmit={e => { e.preventDefault(); void save(); }}>
         <label className="field">Datum
@@ -48,7 +51,7 @@ export default function QuickEntryScreen({ now, newId }: QuickEntryScreenProps =
         ))}
         <label className="field">Name oder Notiz
           <input type="text" data-testid="quick_note" value={state.note} placeholder="Name oder Notiz, z. B. YouTube Beinprogramm"
-            autoComplete="off" disabled={!state.loaded || state.notFound}
+            autoComplete="off" maxLength={NOTE_MAX_LENGTH} disabled={!state.loaded || state.notFound || state.conflict}
             onChange={e => controller?.setNote(e.target.value)} />
         </label>
         <div className="quick-actions">

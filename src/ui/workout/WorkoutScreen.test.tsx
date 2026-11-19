@@ -367,6 +367,67 @@ describe('WorkoutScreen', () => {
     await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
   })
 
+  it('staleRunningWorkoutWithSets_keepsDate_andShowsHint', async () => {
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)], '2026-11-09')] })
+    expect(screen.getByTestId('stale_banner')).toHaveTextContent('Dieses Training läuft seit Mo 09.11.')
+    await settle()
+    expect((await stored(repo))!).toMatchObject({ date: '2026-11-09', startedAt: T0 })
+  })
+
+  it('emptyStaleRunningWorkout_isRedatedToToday', async () => {
+    const repo = await showReady({ workouts: [running([], '2026-11-09')] })
+    expect(screen.queryByTestId('stale_banner')).toBeNull()
+    expect(screen.getByTestId('elapsed')).toHaveTextContent('00:00 h')
+    expect((await stored(repo))!).toMatchObject({ date: '2026-11-12', startedAt: NOW().toISOString() })
+  })
+
+  it('liveScreen_showsUnknownExerciseCard_forMissingExercise', async () => {
+    const user = userEvent.setup()
+    // 'ghost' was deleted on another device; its done sets must stay visible (finish() keeps them)
+    const repo = await showReady({ workouts: [running([set('g1', 'ghost', 40, 8), set('s1', 'bench', 80, 5)])] })
+    const card = screen.getByTestId('exercise_card_ghost')
+    expect(within(card).getByText('Unbekannte Übung')).toBeInTheDocument()
+    expect(within(card).getByTestId('reps_g1')).toHaveValue('8')
+    await user.click(screen.getByTestId('btn_finish'))
+    await screen.findByText('HOME')
+    expect((await repo.workoutsNow())[0].sets.map((x) => x.id)).toEqual(['g1', 's1'])
+  })
+
+  it('staleTab_showsChangedBannerAndLeaves', async () => {
+    const user = userEvent.setup()
+    const name = 'wk-' + Math.random()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5, false)])], repo: new FitnessRepository(new FitnessDb(name)), props: { externalLeaveMs: 100 } })
+    // another tab writes the same running workout (its own connection)
+    const otherTab = new FitnessRepository(new FitnessDb(name))
+    const current = (await stored(otherTab))!
+    await otherTab.writeOwnWorkout('run', 'running', { ...current, sets: [set('s1', 'bench', 100, 3)] }, current.updatedAt)
+    const theirs = (await stored(otherTab))!
+    await user.click(screen.getByTestId('btn_add_set_bench'))
+    expect(await screen.findByTestId('save_error'))
+      .toHaveTextContent('Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.')
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await settle()
+    expect(await stored(repo)).toEqual(theirs)
+  })
+
+  it('workoutNewExercise_duplicateName_showsErrorInDialog', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([])] })
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    await user.click(screen.getByTestId('btn_new_exercise'))
+    await user.type(screen.getByTestId('new_name'), '  bankdrücken ')
+    await user.click(screen.getByTestId('btn_create_exercise'))
+    expect(await screen.findByTestId('new_name_error')).toHaveTextContent('Name existiert bereits')
+    expect(screen.getByRole('dialog', { name: 'Neue Übung' })).toBeInTheDocument()
+    expect(screen.getByTestId('new_name')).toHaveAttribute('aria-invalid', 'true')
+    expect((await repo.exercisesNow()).filter((e) => e.name.toLowerCase() === 'bankdrücken')).toHaveLength(1)
+    await user.type(screen.getByTestId('new_name'), ' 2')
+    expect(screen.queryByTestId('new_name_error')).toBeNull()
+    await user.click(screen.getByTestId('btn_create_exercise'))
+    expect(await screen.findByText('bankdrücken 2')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('elapsedHeader_updatesEvery30Seconds', async () => {
     let current = new Date('2026-11-12T10:05:00.000Z')
     const spy = vi.spyOn(globalThis, 'setInterval')

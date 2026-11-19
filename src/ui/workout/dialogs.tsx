@@ -67,14 +67,18 @@ export function AddExerciseDialog({ exercises, inWorkout, onPick, onCreate, onCl
   exercises: Exercise[];
   inWorkout: string[];
   onPick: (exerciseId: string) => void;
-  /** Resolves true when the exercise was created (the dialog then closes via onClose by the caller). */
-  onCreate: (name: string, group: MuscleGroup, kind: ExerciseKind) => Promise<boolean>;
+  /**
+   * Resolves true when the exercise was created (the dialog then closes via onClose by the caller), a German error
+   * text to show in the form (name rules), or false (failed; the screen's banner explains it).
+   */
+  onCreate: (name: string, group: MuscleGroup, kind: ExerciseKind) => Promise<boolean | string>;
   onClose: () => void;
 }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [group, setGroup] = useState<MuscleGroup>('CHEST');
   const [kind, setKind] = useState<ExerciseKind>('WEIGHT_REPS');
+  const [nameError, setNameError] = useState<string | null>(null);
   const busy = useRef(false);
   const body = useRef<HTMLDivElement>(null);
   const first = useRef(true);
@@ -91,7 +95,10 @@ export function AddExerciseDialog({ exercises, inWorkout, onPick, onCreate, onCl
     if (busy.current || name.trim() === '') return;
     busy.current = true;
     try {
-      if (await onCreate(name, group, kind) && mounted.current) onClose();
+      const r = await onCreate(name, group, kind);
+      if (!mounted.current) return;
+      if (r === true) onClose();
+      else setNameError(typeof r === 'string' ? r : null);
     } finally { busy.current = false; }
   };
 
@@ -101,8 +108,10 @@ export function AddExerciseDialog({ exercises, inWorkout, onPick, onCreate, onCl
       {creating ? (
         <form className="modal-form" onSubmit={e => { e.preventDefault(); void submit(); }}>
           <label className="field">Name
-            <input data-testid="new_name" value={name} onChange={e => setName(e.target.value)} autoComplete="off" />
+            <input data-testid="new_name" value={name} onChange={e => { setName(e.target.value); setNameError(null); }} autoComplete="off"
+              aria-invalid={nameError !== null} aria-describedby={nameError !== null ? 'new_name_error' : undefined} />
           </label>
+          {nameError !== null && <p className="field-error" id="new_name_error" role="alert" data-testid="new_name_error">{nameError}</p>}
           <label className="field">Gruppe
             <select data-testid="new_group" value={group} onChange={e => setGroup(e.target.value as MuscleGroup)}>
               {MUSCLE_GROUPS.map(g => <option key={g} value={g}>{GROUP_META[g].label}</option>)}

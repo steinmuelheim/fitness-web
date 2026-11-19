@@ -102,7 +102,7 @@ export function SetRow({ index, set, kind, onUpdate, onToggle, onDelete }: {
   );
 }
 
-/** One exercise with its sets. `exercise` null = unknown exercise id (edit mode shows it as "Unbekannte Übung"). */
+/** One exercise with its sets. `exercise` null = unknown exercise id (shown as "Unbekannte Übung"). */
 export function ExerciseCard({ exerciseId, exercise, sets, lastTime, onAddSet, onRemove, onUpdateSet, onToggleSet, onDeleteSet }: {
   exerciseId: string; exercise: Exercise | null; sets: LoggedSet[]; lastTime: LoggedSet[];
   onAddSet: () => void; onRemove: () => void;

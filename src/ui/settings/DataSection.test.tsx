@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RepoProvider } from '../../app/RepoContext'
 import { parseExport, toJson, type ExportFile } from '../../data/exportFile'
 import { FitnessDb } from '../../data/db'
-import { FitnessRepository } from '../../data/repository'
+import { FitnessRepository, NO_CAS } from '../../data/repository'
 import { defaultSettings, EPOCH, type Exercise, type Workout } from '../../domain/model'
 import { DataSection, type DataSectionProps } from './DataSection'
 import SettingsScreen from './SettingsScreen'
@@ -495,7 +495,7 @@ describe('replace safety', () => {
     const user = await replaceFlow(repo, fileOf({ exercises: [ex('e1'), ex('e2')], workouts: [wo('w1')] }))
     expect(screen.getByTestId('import_replace_text')).toHaveTextContent('Ein laufendes Training bleibt erhalten.')
     expect(screen.getByTestId('import_replace_text')).toHaveTextContent('1 Trainings werden entfernt')
-    await repo.writeOwnWorkout('run', 'running', { ...(await repo.runningWorkout())!, finishedAt: '2026-11-20T09:00:00.000Z' }) // finished elsewhere
+    await repo.writeOwnWorkout('run', 'running', { ...(await repo.runningWorkout())!, finishedAt: '2026-11-20T09:00:00.000Z' }, NO_CAS) // finished elsewhere
     await user.click(screen.getByTestId('btn_import_replace_confirm'))
     await waitFor(() => expect(screen.getByTestId('import_replace_changed')).toHaveTextContent('Die Daten haben sich geändert. Bitte Zahlen prüfen und erneut bestätigen.'))
     expect(apply).not.toHaveBeenCalled()

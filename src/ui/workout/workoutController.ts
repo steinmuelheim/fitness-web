@@ -1,7 +1,8 @@
 import { formatWeight, todayLocal } from '../../domain/dates';
 import type { Exercise, ExerciseKind, IsoInstant, LocalDate, LoggedSet, MuscleGroup, Workout } from '../../domain/model';
 import { isRecord } from '../../domain/records';
-import type { FitnessRepository } from '../../data/repository';
+import type { FitnessRepository, OwnWriteResult } from '../../data/repository';
+import { checkName, displayName, NAME_ERROR_TEXT, type NameError } from '../settings/exerciseRules';
 import { lastTimeSets, prefill } from './prefill';
 
 export type WorkoutStatus = 'loading' | 'ready' | 'notFound' | 'closed';
@@ -43,6 +44,7 @@ export function canTick(set: LoggedSet, kind: ExerciseKind | undefined): boolean
 const UNDO_LIMIT = 10;
 const SAVE_ERROR = 'Speichern fehlgeschlagen. Die nächste Änderung versucht es erneut.';
 const EXTERNAL_ERROR = 'Dieses Training wurde inzwischen an anderer Stelle beendet oder gelöscht.';
+const CHANGED_ERROR = 'Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.';
 const NOT_OPEN = 'Kein Training geöffnet.';
 
 /** Content of a workout without updatedAt, to skip writes that would not change the stored copy. */
@@ -50,6 +52,18 @@ const signature = (w: Workout): string => JSON.stringify([
   w.id, w.date, w.startedAt, w.finishedAt, w.exerciseOrder,
   w.sets.map(s => [s.id, s.exerciseId, s.weightKg, s.reps, s.done]), w.quick,
 ]);
+
+/** Result of `createExercise`: the new exercise, or why it was not created (name rule, closed screen, failed write). */
+export type CreateExerciseResult =
+  | { ok: true; exercise: Exercise }
+  | { ok: false; error: NameError | 'closed' | 'failed'; message: string | null };
+
+/**
+ * Controllers per repository (= per tab in the app) whose saves may still be running. A new controller waits for
+ * them before it loads, so its compare-and-swap stamp is never older than a write of the SAME tab (remount right
+ * after leaving the screen, edit screen reopened while the previous one still cleans up).
+ */
+const liveControllers = new WeakMap<FitnessRepository, Set<WorkoutController>>();
 
 const sameSet = (a: LoggedSet, b: LoggedSet) =>
   a.id === b.id && a.exerciseId === b.exerciseId && a.weightKg === b.weightKg && a.reps === b.reps && a.done === b.done;
@@ -93,10 +107,18 @@ function emitter<T>() {
  *    the user's own typing (undo, init). While a field is empty/partial, what is persisted can differ from what
  *    is shown.
  * 4. `finish()` rejects when the controller is not ready (loading, notFound, closed); disable the button meanwhile.
- * 5. Several tabs: there is no merging and no takeover of another tab's changes. Two tabs editing the SAME running
- *    workout at the same time: the last write wins for the whole workout. Only when the workout was finished or
- *    deleted elsewhere (other tab, sync) are this controller's writes refused; it then closes with
- *    `closedReason: 'external'` and a German `saveError`, which the UI must show.
+ * 5. Multi-tab semantics (compare-and-swap, Ruling 18): there is no merging and no takeover of another writer's
+ *    changes. The controller remembers the `updatedAt` of its load and of each of its own writes and every write
+ *    passes it to `repo.writeOwnWorkout`, which refuses the write when the stored copy was written by anyone else
+ *    in between (another tab on the same workout, a sync that brought a newer copy while the edit screen is open)
+ *    or was finished/deleted elsewhere. The controller then closes with `closedReason: 'external'` and a German
+ *    `saveError` ("... in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen." / "... beendet
+ *    oder gelöscht."), which the UI must show; nothing is overwritten, nothing is retried, and the change that
+ *    triggered the refused write stays only in the closed screen. The stale writer loses, never the stored data.
+ *    Foreign content changes are detected at this controller's next write, not by observation.
+ *    Consecutive writes of the same controller always pass (each write returns its stamp, strictly later than
+ *    the one it replaced, also within one millisecond); a new controller first waits for the pending saves of
+ *    earlier controllers on the same repository (same tab), so a quick remount is no false conflict.
  */
 export class WorkoutController {
   private readonly repo: FitnessRepository;
@@ -138,6 +160,10 @@ export class WorkoutController {
   private seenOwn = false;
   /** Edit mode: this session changed the workout (see class doc, rule 1). */
   private touched = false;
+  /** `updatedAt` of the stored copy as this controller loaded or last wrote it (compare-and-swap, rule 5). */
+  private storedStamp: string | null = null;
+  /** dispose({ dropPending: true }): queued saves that have not started are skipped. */
+  private dropPending = false;
 
   private unsubs: (() => void)[] = [];
   private listeners = new Set<() => void>();
@@ -161,6 +187,9 @@ export class WorkoutController {
     this.newId = opts.newId ?? repo.newId;
     this.mode = opts.workoutId === undefined ? 'live' : 'edit';
     this.state = this.buildState();
+    let peers = liveControllers.get(repo);
+    if (!peers) { peers = new Set(); liveControllers.set(repo, peers); }
+    peers.add(this);
   }
 
   // ---------- observable state ----------
@@ -214,6 +243,9 @@ export class WorkoutController {
 
   private async load(): Promise<void> {
     if (this.disposed) return;
+    // writes of earlier controllers of this tab must land first (rule 5: no false conflict after a remount)
+    await Promise.all([...(liveControllers.get(this.repo) ?? [])].filter(c => c !== this).map(c => c.drainSaves()));
+    if (this.disposed) return;
     const firstExercises = new Promise<void>(r => this.watch<Exercise[]>(
       (cb, onError) => this.repo.observeExercises(cb, onError), list => this.onExercises(list), r));
     const firstWorkouts = new Promise<void>(r => this.watch<Workout[]>(
@@ -225,10 +257,16 @@ export class WorkoutController {
         const found = (await this.repo.workoutsNow()).find(x => x.id === this.workoutId);
         w = found && found.finishedAt !== null && found.finishedAt !== undefined && found.quick === null ? found : null;
       } else {
+        const today = this.today();
         w = await this.repo.runningOrCreate(() => {
           const at = this.now().toISOString();
-          return { id: this.newId(), date: this.today(), startedAt: at, finishedAt: null, exerciseOrder: [], sets: [], quick: null, updatedAt: at };
-        });
+          return { id: this.newId(), date: today, startedAt: at, finishedAt: null, exerciseOrder: [], sets: [], quick: null, updatedAt: at };
+        },
+        // an EMPTY running workout left open on an earlier day (screen opened by accident, browser forward after
+        // finishing) starts again today: nothing is lost. With sets it keeps its date (stale hint).
+        existing => (existing.sets.length === 0 && existing.date < today
+          ? { ...existing, date: today, startedAt: this.now().toISOString() }
+          : null));
       }
     } catch (e) {
       this.saveError = SAVE_ERROR;
@@ -243,6 +281,7 @@ export class WorkoutController {
     } else {
       this.workout = w;
       this.storedSignature = signature(w);
+      this.storedStamp = w.updatedAt;
       this.seenOwn = this.history.some(x => x.id === w!.id); // a later emission without it = deleted elsewhere
       this.status = 'ready';
       this.accepting = true;
@@ -307,13 +346,14 @@ export class WorkoutController {
     if (isFinished !== (this.mode === 'edit') && idle) this.closeExternally();
   }
 
-  private closeExternally(): void {
+  /** Closes after a refused write or an observed finish/delete elsewhere; `stamp`: changed by another writer. */
+  private closeExternally(reason: 'state' | 'stamp' = 'state'): void {
     this.externallyClosed = true;
     this.accepting = false;
     this.undo = [];
     this.status = 'closed';
     this.closedReason = 'external';
-    this.saveError = EXTERNAL_ERROR;
+    this.saveError = reason === 'stamp' ? CHANGED_ERROR : EXTERNAL_ERROR;
     this.stopWatching();
     this.emit();
   }
@@ -386,18 +426,32 @@ export class WorkoutController {
     this.change({ ...withEx, sets: [...w.sets, this.newSet(withEx, exerciseId)] });
   }
 
-  /** Saves a new exercise (trimmed, non-blank name) and adds it to the workout. Null if rejected or failed. */
-  async createExercise(name: string, group: MuscleGroup, kind: ExerciseKind): Promise<Exercise | null> {
-    const trimmed = name.trim();
-    if (!this.open() || this.creating || trimmed === '') return null;
-    const ex: Exercise = { id: this.newId(), name: trimmed, group, kind, archived: false, updatedAt: this.now().toISOString() };
+  /**
+   * Creates a new exercise with the same name rules as the exercise manager (Ruling 13: NFC + whitespace collapsed,
+   * not blank, no duplicate among non-archived exercises, checked inside the write transaction) and adds it to the
+   * workout. `message` is the German text for the dialog (null when the screen's save banner explains it).
+   */
+  async createExercise(name: string, group: MuscleGroup, kind: ExerciseKind): Promise<CreateExerciseResult> {
+    if (!this.open() || this.creating) return { ok: false, error: 'closed', message: null };
+    const blank = checkName(name, []);
+    if (blank) return { ok: false, error: blank, message: NAME_ERROR_TEXT[blank] };
     this.creating = true;
+    let ex: Exercise;
     try {
-      await this.repo.saveExercise(ex);
+      const r = await this.repo.createExercise(others => {
+        const error = checkName(name, others);
+        if (error) return { error };
+        return { id: this.newId(), name: displayName(name), group, kind, archived: false, updatedAt: this.now().toISOString() };
+      });
+      if (!r.ok) {
+        const error = r.error as NameError;
+        return { ok: false, error, message: NAME_ERROR_TEXT[error] ?? null };
+      }
+      ex = r.exercise;
     } catch {
       this.saveError = SAVE_ERROR;
       this.emit();
-      return null;
+      return { ok: false, error: 'failed', message: null };
     } finally {
       this.creating = false;
     }
@@ -407,7 +461,7 @@ export class WorkoutController {
     }
     if (this.open()) this.addExercise(ex.id);
     else this.emit();
-    return ex;
+    return { ok: true, exercise: ex };
   }
 
   /** Removes the exercise with all its sets; with done sets only when confirmed (the UI asks first). */
@@ -527,8 +581,29 @@ export class WorkoutController {
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     this.pending++;
     const run = this.tail.then(task);
-    this.tail = run.then(() => undefined, () => undefined).finally(() => { this.pending--; });
+    this.tail = run.then(() => undefined, () => undefined).finally(() => {
+      this.pending--;
+      // queue drained: an observed deletion/finish elsewhere that was ignored while a write was in flight (not idle)
+      // is detected now (detection only, from the last observed list)
+      if (this.pending === 0) this.checkStored(this.history);
+    });
     return run;
+  }
+
+  /** Resolves when this controller's save queue is empty (not waiting for init; see `idle`). */
+  private async drainSaves(): Promise<void> {
+    let t: Promise<void>;
+    do {
+      t = this.tail;
+      await t;
+    } while (t !== this.tail);
+  }
+
+  /** The guarded compare-and-swap write; remembers the returned stamp. */
+  private async write(w: Workout, next: Workout | null): Promise<OwnWriteResult> {
+    const r = await this.repo.writeOwnWorkout(w.id, this.expect(), next, this.storedStamp ?? w.updatedAt);
+    if (r.status === 'written' && r.updatedAt !== null) this.storedStamp = r.updatedAt;
+    return r;
   }
 
   private scheduleSave(): void {
@@ -541,19 +616,20 @@ export class WorkoutController {
 
   /** Writes the newest in-memory state unless it is already stored or a final write supersedes it. */
   private async runSave(): Promise<void> {
-    if (this.finalQueued || this.externallyClosed) return;
+    if (this.finalQueued || this.externallyClosed || this.dropPending) return;
     const v = this.version;
     const w = this.workout;
     if (v === this.savedVersion || !w) return;
     const sig = signature(w);
-    if (sig === this.storedSignature) { // net-zero change (e.g. untick + tick): nothing to write
+    if (sig === this.storedSignature) { // net-zero change (e.g. untick + tick, or revert after a failed save)
       this.savedVersion = Math.max(this.savedVersion, v);
+      if (this.saveError !== null) { this.saveError = null; this.emit(); } // the stored copy is what is shown
       return;
     }
     try {
-      const r = await this.repo.writeOwnWorkout(w.id, this.expect(), w);
-      if (r !== 'written') {
-        if (!this.externallyClosed) this.closeExternally();
+      const r = await this.write(w, w);
+      if (r.status !== 'written') {
+        if (!this.externallyClosed) this.closeExternally(r.status === 'mismatch' ? r.reason : 'state');
         return;
       }
       this.savedVersion = Math.max(this.savedVersion, v);
@@ -632,18 +708,19 @@ export class WorkoutController {
       // edit mode with nothing changed and nothing to clean up: no write, so updatedAt stays and a stale copy
       // on this device cannot win a last-write-wins sync against a newer edit made elsewhere
       const unchanged = viewOnly || (kind === 'leave' && next !== null && signature(next) === this.storedSignature);
-      let r: 'written' | 'missing' | 'mismatch' = 'written';
+      let r: OwnWriteResult = { status: 'written', updatedAt: null };
       if (!unchanged) {
         try {
-          r = await this.repo.writeOwnWorkout(w.id, this.expect(), next);
+          r = await this.write(w, next);
         } catch (e) {
           this.reopenAfterFailure();
           throw e;
         }
       }
-      if (r !== 'written' && !(kind === 'discard' && r === 'missing')) {
-        this.closeExternally();
-        throw new Error(EXTERNAL_ERROR);
+      if (r.status !== 'written' && !(kind === 'discard' && r.status === 'missing')) {
+        const reason = r.status === 'mismatch' ? r.reason : 'state';
+        this.closeExternally(reason);
+        throw new Error(reason === 'stamp' ? CHANGED_ERROR : EXTERNAL_ERROR);
       }
       this.status = 'closed';
       this.closedReason = kind === 'discard' ? 'discarded' : next === null ? 'deleted' : kind === 'finish' ? 'finished' : 'left';
@@ -669,17 +746,22 @@ export class WorkoutController {
   /**
    * Stops observing and accepting changes. Already queued saves still run (no lost last keystroke); unsaved
    * changes are saved. Edit mode with `leaveOnDispose`: runs the leave() cleanup if it has not run yet.
+   * `dropPending: true` ("Ohne Speichern verlassen"): unsaved changes are dropped instead: no save is scheduled,
+   * queued saves that have not started are skipped and no leave() cleanup runs. A write that is already in flight
+   * cannot be cancelled and still lands; an already queued finish/leave/discard is not dropped.
    */
-  dispose(): void {
+  dispose(opts: { dropPending?: boolean } = {}): void {
     if (this.disposed) return;
-    if (this.mode === 'edit' && this.leaveOnDispose && !this.closing && this.open()) {
+    if (opts.dropPending === true) this.dropPending = true;
+    else if (this.mode === 'edit' && this.leaveOnDispose && !this.closing && this.open()) {
       void this.closeOut('leave').catch(() => undefined);
     }
     this.disposed = true;
     const wasOpen = this.accepting;
     this.accepting = false;
     this.stopWatching();
-    if (!this.finalQueued && !this.externallyClosed && this.version !== this.savedVersion) this.scheduleSave();
+    if (!this.dropPending && !this.finalQueued && !this.externallyClosed && this.version !== this.savedVersion) this.scheduleSave();
+    void this.drainSaves().then(() => { liveControllers.get(this.repo)?.delete(this); });
     if (wasOpen || this.status === 'loading') {
       this.status = 'closed';
       this.closedReason = 'disposed';

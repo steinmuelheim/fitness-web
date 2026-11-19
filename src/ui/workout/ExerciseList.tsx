@@ -5,9 +5,13 @@ import { ConfirmDialog, ExerciseCard } from './parts';
 
 const setsText = (n: number) => (n === 1 ? '1 Satz' : `${n} Sätzen`);
 
-/** The cards of a workout incl. the remove-exercise confirmation; shared by the live and the edit screen. */
-export function ExerciseList({ state, controller, showUnknown, onDeleteSet }: {
-  state: WorkoutState; controller: WorkoutController | null; showUnknown: boolean;
+/**
+ * The cards of a workout incl. the remove-exercise confirmation; shared by the live and the edit screen. An exercise
+ * id missing from `state.exercises` (e.g. deleted on another device) gets an "Unbekannte Übung" card in BOTH modes,
+ * so its sets stay visible and can still be edited or removed.
+ */
+export function ExerciseList({ state, controller, onDeleteSet }: {
+  state: WorkoutState; controller: WorkoutController | null;
   /** Deletes the set (the screen may ignore accidental double taps) and offers undo. */
   onDeleteSet: (setId: string) => void;
 }) {
@@ -22,7 +26,6 @@ export function ExerciseList({ state, controller, showUnknown, onDeleteSet }: {
     <>
       {workout.exerciseOrder.map(id => {
         const exercise = state.exercises.get(id) ?? null;
-        if (!exercise && !showUnknown) return null;
         return (
           <ExerciseCard key={id} exerciseId={id} exercise={exercise}
             sets={workout.sets.filter(s => s.exerciseId === id)} lastTime={state.lastTime[id] ?? []}

@@ -1,7 +1,7 @@
 import { liveQuery } from 'dexie';
 import {
-  defaultSettings, EPOCH, MUSCLE_GROUPS,
-  type Exercise, type ExerciseKind, type GroupSettings, type MuscleGroup, type Settings, type Tombstone, type Workout,
+  defaultSettings, EPOCH, MUSCLE_GROUPS, newestRunning,
+  type Exercise, type ExerciseKind, type GroupSettings, type IsoInstant, type MuscleGroup, type Settings, type Tombstone, type Workout,
 } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
 import type { SyncData } from '../sync/merge';
@@ -56,9 +56,8 @@ function readSettings(row: SettingsRow | undefined): Settings {
 }
 
 function newestUnfinished(list: Workout[]): Workout | null {
-  const running = list.filter(w => w.finishedAt === null || w.finishedAt === undefined);
-  running.sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return running[0] ? readWorkout(running[0]) : null;
+  const w = newestRunning(list);
+  return w ? readWorkout(w) : null;
 }
 
 const isFinished = (w: Workout): boolean => w.finishedAt !== null && w.finishedAt !== undefined;
@@ -69,14 +68,27 @@ const ms = (iso: string): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
-/** Every exercise a running workout refers to (sets and order). */
-const runningExerciseIdsOf = (running: Workout[]): Set<string> =>
-  new Set(running.flatMap(w => [...w.exerciseOrder, ...w.sets.map(s => s.exerciseId)]));
+/** Every exercise the workouts refer to (sets and order). */
+const exerciseIdsOf = (workouts: Workout[]): Set<string> =>
+  new Set(workouts.flatMap(w => [...w.exerciseOrder, ...w.sets.map(s => s.exerciseId)]));
 
 const byStart = (a: Workout, b: Workout) =>
   a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 
 /** Thrown by `applyImportResult` when the stored data differs from the `base` the result was computed from. */
+/**
+ * Opt-out of the compare-and-swap in `writeOwnWorkout`. Only for writers that do not hold a copy that could be stale
+ * (tests that simulate "finished elsewhere"); every screen passes the `updatedAt` it loaded or last wrote instead.
+ */
+export const NO_CAS: unique symbol = Symbol('writeOwnWorkout: no compare-and-swap');
+
+/** Result of `writeOwnWorkout`. `updatedAt` is the stamp that was stored (null when the workout was deleted). */
+export type OwnWriteResult =
+  | { status: 'written'; updatedAt: IsoInstant | null }
+  | { status: 'missing' }
+  /** `state`: running/finished differs from `expect`; `stamp`: someone else wrote it since the caller's copy. */
+  | { status: 'mismatch'; reason: 'state' | 'stamp' };
+
 export class ImportBaseChangedError extends Error {
   constructor() { super('Die Daten haben sich während des Imports geändert.'); this.name = 'ImportBaseChangedError'; }
 }
@@ -90,6 +102,18 @@ export class FitnessRepository {
   ) {}
 
   private stamp(): string { return this.now().toISOString(); }
+
+  /**
+   * A stamp strictly later than `prev` (now, or prev + 1 ms when the clock is not ahead of it: same millisecond,
+   * clock set back, or a copy stamped by a device whose clock is ahead). Makes every guarded write distinguishable
+   * from the copy it replaced, which the compare-and-swap in `writeOwnWorkout` relies on, and lets the new version
+   * win a last-write-wins sync against the old one.
+   */
+  private stampAfter(prev: string | undefined): IsoInstant {
+    const now = this.now().getTime();
+    const p = typeof prev === 'string' ? Date.parse(prev) : NaN;
+    return new Date(Number.isFinite(p) && p >= now ? p + 1 : now).toISOString();
+  }
 
   private watch<T>(query: () => Promise<T>, cb: (v: T) => void, onError?: (e: unknown) => void): () => void {
     // A liveQuery subscription ends after an error; callers that pass onError can re-subscribe.
@@ -194,11 +218,22 @@ export class FitnessRepository {
     return newestUnfinished(await this.db.workouts.toArray());
   }
 
-  /** Read and create inside ONE rw transaction; IndexedDB serializes overlapping rw transactions, also across tabs. */
-  async runningOrCreate(create: () => Workout): Promise<Workout> {
+  /**
+   * Read and create inside ONE rw transaction; IndexedDB serializes overlapping rw transactions, also across tabs.
+   * `refresh` may replace an existing running workout in the same transaction (e.g. re-date an EMPTY workout that
+   * was left open on an earlier day); a returned workout is stored with a fresh stamp, null keeps it as it is.
+   */
+  async runningOrCreate(create: () => Workout, refresh?: (existing: Workout) => Workout | null): Promise<Workout> {
     return this.db.transaction('rw', this.db.workouts, async () => {
       const existing = newestUnfinished(await this.db.workouts.toArray());
-      if (existing) return existing;
+      if (existing) {
+        const next = refresh?.(existing) ?? null;
+        if (next === null) return existing;
+        if (next.id !== existing.id || isFinished(next)) throw new Error('runningOrCreate: refresh must keep id and running state');
+        const w = { ...next, updatedAt: this.stampAfter(existing.updatedAt) };
+        await this.db.workouts.put(w);
+        return readWorkout(w);
+      }
       const w = { ...create(), updatedAt: this.stamp() };
       await this.db.workouts.put(w);
       return readWorkout(w);
@@ -206,25 +241,37 @@ export class FitnessRepository {
   }
 
   /**
-   * Guarded write for an open workout screen, in ONE rw transaction: only if the stored workout `id` exists and
-   * is running (`expect: 'running'`) or finished (`'finished'`), it is replaced by `next` (updatedAt stamped) or,
-   * with `next === null`, deleted (tombstone only if the stored copy is finished). Otherwise nothing is written,
-   * so a screen can never resurrect a workout that was finished or deleted elsewhere (other tab, sync).
+   * Guarded write for an open workout screen (compare-and-swap), in ONE rw transaction. It writes only if the
+   * stored workout `id` exists, is running (`expect: 'running'`) or finished (`'finished'`), AND its `updatedAt`
+   * still equals `expectedUpdatedAt` (the stamp the caller loaded or got back from its previous write). Then it is
+   * replaced by `next` with a new stamp strictly later than the stored one (returned), or, with `next === null`,
+   * deleted (tombstone only if the stored copy is finished; deletedAt never earlier than the stored updatedAt).
+   * Otherwise nothing is written: 'missing', or 'mismatch' with the reason. So a screen can never resurrect a
+   * workout that was finished or deleted elsewhere, and a STALE screen (other tab, edit screen open while a sync
+   * brought a newer copy) can never overwrite newer data. `NO_CAS` skips the stamp check (see there).
    */
-  async writeOwnWorkout(id: string, expect: 'running' | 'finished', next: Workout | null): Promise<'written' | 'missing' | 'mismatch'> {
+  async writeOwnWorkout(
+    id: string, expect: 'running' | 'finished', next: Workout | null, expectedUpdatedAt: IsoInstant | typeof NO_CAS,
+  ): Promise<OwnWriteResult> {
     if (next !== null && next.id !== id) throw new Error('writeOwnWorkout: id mismatch');
-    return this.db.transaction('rw', this.db.workouts, this.db.tombstones, async () => {
+    return this.db.transaction('rw', this.db.workouts, this.db.tombstones, async (): Promise<OwnWriteResult> => {
       const stored = await this.db.workouts.get(id);
-      if (!stored) return 'missing';
+      if (!stored) return { status: 'missing' };
       const finished = isFinished(stored);
-      if (finished !== (expect === 'finished')) return 'mismatch';
+      if (finished !== (expect === 'finished')) return { status: 'mismatch', reason: 'state' };
+      if (expectedUpdatedAt !== NO_CAS && stored.updatedAt !== expectedUpdatedAt) return { status: 'mismatch', reason: 'stamp' };
       if (next === null) {
         await this.db.workouts.delete(id);
-        if (finished) await this.db.tombstones.put({ kind: 'workout', id, deletedAt: this.stamp() });
-      } else {
-        await this.db.workouts.put({ ...next, updatedAt: this.stamp() });
+        if (finished) {
+          const now = this.stamp();
+          const deletedAt = ms(stored.updatedAt) > ms(now) ? stored.updatedAt : now;
+          await this.db.tombstones.put({ kind: 'workout', id, deletedAt });
+        }
+        return { status: 'written', updatedAt: null };
       }
-      return 'written';
+      const updatedAt = this.stampAfter(stored.updatedAt);
+      await this.db.workouts.put({ ...next, updatedAt });
+      return { status: 'written', updatedAt };
     });
   }
 
@@ -283,7 +330,7 @@ export class FitnessRepository {
     return db.transaction('r', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
       const snapshot: ExportFile = { formatVersion: 2, ...(await this.readSnapshot()) };
       const running = (await db.workouts.toArray()).filter(w => !isFinished(w)).map(readWorkout);
-      return { snapshot, runningExerciseIds: runningExerciseIdsOf(running), runningWorkoutIds: new Set(running.map(w => w.id)) };
+      return { snapshot, runningExerciseIds: exerciseIdsOf(running), runningWorkoutIds: new Set(running.map(w => w.id)) };
     });
   }
 
@@ -309,7 +356,7 @@ export class FitnessRepository {
       const runningIds = new Set(running.map(w => w.id));
       // Exercises a running workout uses survive in any case (also if it was created after `base` was read):
       // re-added verbatim from the stored table, and no tombstone of the result may cover them.
-      const protectedIds = runningExerciseIdsOf(running.map(readWorkout));
+      const protectedIds = exerciseIdsOf(running.map(readWorkout));
       const have = new Set(result.exercises.map(e => e.id));
       const readd = (await db.exercises.toArray()).filter(e => protectedIds.has(e.id) && !have.has(e.id));
       const deleted = result.deleted.filter(t => !(t.kind === 'exercise' && protectedIds.has(t.id)));

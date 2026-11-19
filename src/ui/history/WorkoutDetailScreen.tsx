@@ -88,10 +88,14 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
     }
   };
 
-  /** Explicit escape after a failed save: the unsaved changes are dropped (no cleanup on unmount). */
+  /**
+   * Explicit escape after a failed save: the unsaved changes are dropped (no queued save, no cleanup on unmount; a
+   * write that is already in flight cannot be cancelled).
+   */
   const leaveWithoutSaving = () => {
+    if (busyRef.current) return;
     setConfirmDiscard(false);
-    if (controller) controller.leaveOnDispose = false;
+    controller?.dispose({ dropPending: true });
     popIfCurrent(path);
   };
 
@@ -134,7 +138,7 @@ export default function WorkoutDetailScreen({ now, today, newId, snackbarMs = 60
     </>
   );
   return (
-    <WorkoutEditorShell commits={commits} state={state} controller={controller} showUnknown
+    <WorkoutEditorShell commits={commits} state={state} controller={controller}
       header={header} footer={footer} snackbarMs={snackbarMs} nowMs={nowMs} />
   );
 }

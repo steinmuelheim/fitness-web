@@ -3,7 +3,7 @@ import Dexie from 'dexie';
 import { defaultSettings, EPOCH, MUSCLE_GROUPS, type Exercise, type LoggedSet, type Settings, type Workout } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
 import { FitnessDb } from './db';
-import { FitnessRepository, ImportBaseChangedError } from './repository';
+import { FitnessRepository, ImportBaseChangedError, NO_CAS } from './repository';
 
 let counter = 0;
 let dbName = '';
@@ -371,46 +371,87 @@ describe('sync support', () => {
 });
 
 describe('writeOwnWorkout', () => {
+  const stampOf = async (id: string) => (await repo.workoutsNow()).find(w => w.id === id)!.updatedAt;
+  const W = { status: 'written' } as const;
+
   it('writeOwnWorkout_running_writesOnlyWhileStoredIsRunning', async () => {
     const later = new Date('2026-11-18T10:00:00.000Z');
     const r2 = new FitnessRepository(db, () => later);
     await repo.saveWorkout(workout('run', { finishedAt: null }));
     const next = workout('run', { finishedAt: null, sets: [] });
-    expect(await r2.writeOwnWorkout('run', 'running', next)).toBe('written');
+    expect(await r2.writeOwnWorkout('run', 'running', next, NO_CAS)).toEqual({ ...W, updatedAt: later.toISOString() });
     const stored = (await repo.workoutsNow())[0];
     expect(stored.sets).toEqual([]);
     expect(stored.updatedAt).toBe(later.toISOString());
     // finishing via the guarded write works once; afterwards the stored copy is finished
-    expect(await repo.writeOwnWorkout('run', 'running', workout('run'))).toBe('written');
-    expect(await repo.writeOwnWorkout('run', 'running', workout('run', { finishedAt: null }))).toBe('mismatch');
+    expect(await repo.writeOwnWorkout('run', 'running', workout('run'), NO_CAS)).toMatchObject(W);
+    expect(await repo.writeOwnWorkout('run', 'running', workout('run', { finishedAt: null }), NO_CAS)).toEqual({ status: 'mismatch', reason: 'state' });
     expect((await repo.workoutsNow())[0].finishedAt).toBe(t1);
-    expect(await repo.writeOwnWorkout('gone', 'running', workout('gone', { finishedAt: null }))).toBe('missing');
+    expect(await repo.writeOwnWorkout('gone', 'running', workout('gone', { finishedAt: null }), NO_CAS)).toEqual({ status: 'missing' });
     expect(await repo.workoutsNow()).toHaveLength(1);
   });
 
   it('writeOwnWorkout_finished_neverWritesRunningOrMissing', async () => {
     await repo.saveWorkout(workout('run', { finishedAt: null }));
-    expect(await repo.writeOwnWorkout('run', 'finished', workout('run'))).toBe('mismatch');
-    expect(await repo.writeOwnWorkout('none', 'finished', workout('none'))).toBe('missing');
+    expect(await repo.writeOwnWorkout('run', 'finished', workout('run'), NO_CAS)).toEqual({ status: 'mismatch', reason: 'state' });
+    expect(await repo.writeOwnWorkout('none', 'finished', workout('none'), NO_CAS)).toEqual({ status: 'missing' });
     expect((await repo.workoutsNow()).map(w => [w.id, w.finishedAt])).toEqual([['run', null]]);
   });
 
   it('writeOwnWorkout_delete_tombstoneOnlyForFinished', async () => {
     await repo.saveWorkout(workout('run', { finishedAt: null }));
     await repo.saveWorkout(workout('done', { startedAt: t1 }));
-    expect(await repo.writeOwnWorkout('done', 'running', null)).toBe('mismatch');
-    expect(await repo.writeOwnWorkout('run', 'running', null)).toBe('written');
-    expect(await repo.writeOwnWorkout('run', 'running', null)).toBe('missing');
+    expect(await repo.writeOwnWorkout('done', 'running', null, NO_CAS)).toEqual({ status: 'mismatch', reason: 'state' });
+    expect(await repo.writeOwnWorkout('run', 'running', null, NO_CAS)).toEqual({ ...W, updatedAt: null });
+    expect(await repo.writeOwnWorkout('run', 'running', null, NO_CAS)).toEqual({ status: 'missing' });
     expect(await db.tombstones.toArray()).toEqual([]);
-    expect(await repo.writeOwnWorkout('done', 'finished', null)).toBe('written');
+    expect(await repo.writeOwnWorkout('done', 'finished', null, NO_CAS)).toEqual({ ...W, updatedAt: null });
     expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'done', deletedAt: NOW_ISO }]);
     expect(await repo.workoutsNow()).toEqual([]);
   });
 
   it('writeOwnWorkout_rejectsForeignId', async () => {
     await repo.saveWorkout(workout('a', { finishedAt: null }));
-    await expect(repo.writeOwnWorkout('a', 'running', workout('b', { finishedAt: null }))).rejects.toThrow();
+    await expect(repo.writeOwnWorkout('a', 'running', workout('b', { finishedAt: null }), NO_CAS)).rejects.toThrow();
     expect((await repo.workoutsNow()).map(w => w.id)).toEqual(['a']);
+  });
+
+  it('writeOwnWorkout_returnsStamp_andMismatch', async () => {
+    await repo.saveWorkout(workout('w')); // stamped NOW
+    const s0 = await stampOf('w');
+    // constant clock: every write still gets a NEW stamp, strictly later than the one it replaced
+    const r1 = await repo.writeOwnWorkout('w', 'finished', workout('w', { sets: [] }), s0);
+    expect(r1).toEqual({ ...W, updatedAt: '2026-11-18T09:00:00.001Z' });
+    expect(await stampOf('w')).toBe('2026-11-18T09:00:00.001Z');
+    const r2 = await repo.writeOwnWorkout('w', 'finished', workout('w', { exerciseOrder: ['e1'], sets: [] }), (r1 as { updatedAt: string }).updatedAt);
+    expect(r2).toEqual({ ...W, updatedAt: '2026-11-18T09:00:00.002Z' });
+    // a writer holding the older stamp is refused, nothing changes
+    const before = (await repo.workoutsNow())[0];
+    expect(await repo.writeOwnWorkout('w', 'finished', workout('w'), s0)).toEqual({ status: 'mismatch', reason: 'stamp' });
+    expect(await repo.writeOwnWorkout('w', 'finished', null, s0)).toEqual({ status: 'mismatch', reason: 'stamp' });
+    expect((await repo.workoutsNow())[0]).toEqual(before);
+    expect(await db.tombstones.toArray()).toEqual([]);
+    // the clock ahead of the stored stamp: the stamp is simply "now"
+    const later = new FitnessRepository(db, () => new Date('2026-11-19T00:00:00.000Z'));
+    expect(await later.writeOwnWorkout('w', 'finished', workout('w'), before.updatedAt)).toEqual({ ...W, updatedAt: '2026-11-19T00:00:00.000Z' });
+    // a stored stamp from a clock that is ahead: deleting still leaves a tombstone that covers it
+    expect(await repo.writeOwnWorkout('w', 'finished', null, '2026-11-19T00:00:00.000Z')).toEqual({ ...W, updatedAt: null });
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'w', deletedAt: '2026-11-19T00:00:00.000Z' }]);
+  });
+});
+
+describe('runningOrCreate refresh', () => {
+  it('runningOrCreate_refresh_replacesExistingInSameTransaction_withNewStamp', async () => {
+    await repo.saveWorkout(workout('run', { finishedAt: null, sets: [], exerciseOrder: [] }));
+    const create = vi.fn(() => workout('new', { finishedAt: null }));
+    const r = await repo.runningOrCreate(create, w => ({ ...w, date: '2026-11-18' }));
+    expect(create).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ id: 'run', date: '2026-11-18', updatedAt: '2026-11-18T09:00:00.001Z' });
+    expect((await repo.workoutsNow())[0]).toEqual(r);
+    // null keeps the stored copy untouched
+    expect(await repo.runningOrCreate(create, () => null)).toEqual(r);
+    await expect(repo.runningOrCreate(create, w => ({ ...w, finishedAt: t1 }))).rejects.toThrow();
+    expect((await repo.workoutsNow())[0]).toEqual(r);
   });
 });
 

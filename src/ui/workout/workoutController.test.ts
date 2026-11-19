@@ -648,7 +648,7 @@ describe('live mode', () => {
     c.addExercise('dips'); c.addSet('bench'); c.updateSet(id, { reps: 9 }); c.toggleDone(id); c.deleteSet(id);
     expect(c.undoDeleteSet()).toBe(false);
     expect(c.removeExercise('bench', { confirmed: true })).toBe('removed');
-    expect(await c.createExercise('Neu', 'BACK', 'WEIGHT_REPS')).toBeNull();
+    expect(await c.createExercise('Neu', 'BACK', 'WEIGHT_REPS')).toMatchObject({ ok: false, error: 'closed' });
     await c.leave();
     c.dispose();
     await c.idle();
@@ -677,7 +677,7 @@ describe('live mode', () => {
     const fresh = await ready();
     expect(fresh.getState().staleSince).toBeNull();
     await fresh.discard();
-    await repo.saveWorkout({ id: 'old', date: '2026-11-09', startedAt: '2026-11-09T09:00:00.000Z', finishedAt: null, exerciseOrder: [], sets: [], quick: null, updatedAt: EPOCH });
+    await repo.saveWorkout({ id: 'old', date: '2026-11-09', startedAt: '2026-11-09T09:00:00.000Z', finishedAt: null, exerciseOrder: ['bench'], sets: [set('o1', 'bench', 80, 5, false)], quick: null, updatedAt: EPOCH });
     const c = await ready();
     expect(w(c).id).toBe('old');
     expect(w(c).date).toBe('2026-11-09');
@@ -687,8 +687,9 @@ describe('live mode', () => {
 
   it('createExercise_trimsAndRejectsBlank_andAddsToWorkout', async () => {
     const c = await ready();
-    expect(await c.createExercise('   ', 'BACK', 'WEIGHT_REPS')).toBeNull();
-    const ex = await c.createExercise('  Kabelzug ', 'BACK', 'REPS_ONLY');
+    expect(await c.createExercise('   ', 'BACK', 'WEIGHT_REPS')).toEqual({ ok: false, error: 'blank', message: 'Name darf nicht leer sein' });
+    const created = await c.createExercise('  Kabelzug ', 'BACK', 'REPS_ONLY');
+    const ex = created.ok ? created.exercise : null;
     expect(ex).toEqual({ id: expect.any(String), name: 'Kabelzug', group: 'BACK', kind: 'REPS_ONLY', archived: false, updatedAt: expect.any(String) });
     expect(c.getState().exercises.get(ex!.id)?.name).toBe('Kabelzug');
     expect(w(c).exerciseOrder).toEqual([ex!.id]);
@@ -699,7 +700,7 @@ describe('live mode', () => {
     expect((await running())!.exerciseOrder).toEqual([ex!.id]);
     // a double tap creates only one exercise
     const [a, b] = await Promise.all([c.createExercise('Zug', 'BACK', 'WEIGHT_REPS'), c.createExercise('Zug', 'BACK', 'WEIGHT_REPS')]);
-    expect([a, b].filter(x => x !== null)).toHaveLength(1);
+    expect([a, b].filter(x => x.ok)).toHaveLength(1);
     expect((await repo.exercisesNow()).filter(e => e.name === 'Zug')).toHaveLength(1);
   });
 
@@ -794,9 +795,8 @@ describe('live mode', () => {
     c.subscribe(() => { count++; });
     return { get: () => count };
   };
-  const withoutStamp = (x: Workout) => ({ ...x, updatedAt: '' });
 
-  it('concurrentWriter_doesNotRevertOwnInMemoryState', async () => {
+  it('concurrentWriter_inFlightWriteRefused_noTakeover', async () => {
     await withExercises();
     const gatedRepo = new GatedRepo(db, () => NOW);
     const a = make({ repo: gatedRepo });
@@ -814,34 +814,254 @@ describe('live mode', () => {
     b.updateSet(sid, { reps: 7 }); // the other tab stores X while A is writing
     await b.idle();
     await vi.waitFor(() => expect(seen.get()).toBeGreaterThan(before)); // A observed X
+    expect(a.getState().status).toBe('ready'); // observing X neither closes nor takes it over
     gatedRepo.gated = false;
     gatedRepo.gates.shift()!();
     await a.idle();
 
-    expect(setsOf(a, 'bench')[0]).toEqual(set(sid, 'bench', 100, 0, false)); // A's own newest state, not X
-    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', 100, 0, false));
+    // A's write is refused (X was written since A's last write): X stays, A closes and never adopts X
+    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', null, 7, false));
+    expect(setsOf(a, 'bench')[0]).toEqual(set(sid, 'bench', 100, 0, false));
+    expect(a.getState()).toMatchObject({
+      status: 'closed', closedReason: 'external',
+      saveError: 'Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.',
+    });
     a.updateSet(sid, { reps: 9 });
     await a.idle();
-    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', 100, 9, false)); // the next write keeps 100 kg
-    expect(a.getState().status).toBe('ready');
+    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', null, 7, false));
+    expect(b.getState().status).toBe('ready'); // the writer that came first keeps working
+    b.updateSet(sid, { reps: 8 });
+    await b.idle();
+    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', null, 8, false));
   });
 
-  it('concurrentWriter_lastWriteWins_documented', async () => {
+  it('staleTab_cannotOverwriteNewerWorkout_closesExternal', async () => {
     await withExercises();
     const a = await ready();
     a.addExercise('bench');
     await a.idle();
-    const b = await ready({ repo: new FitnessRepository(open(), () => NOW) });
+    const repoB = new FitnessRepository(open(), () => NOW); // constant clock: same-millisecond stamps
+    const writeB = vi.spyOn(repoB, 'writeOwnWorkout');
+    const b = await ready({ repo: repoB }); // tab B, loaded before A's tick
     const sid = setsOf(a, 'bench')[0].id;
-    b.updateSet(sid, { weightKg: 50, reps: 5 });
+    a.updateSet(sid, { weightKg: 80, reps: 5 });
+    a.toggleDone(sid);
+    await a.idle(); // A's save landed
+    const afterA = (await running())!;
+    expect(afterA.sets).toEqual([set(sid, 'bench', 80, 5)]);
+
+    b.addExercise('dips'); // B's next write would replace the workout with its stale copy
     await b.idle();
-    expect((await running())!.sets[0]).toEqual(set(sid, 'bench', 50, 5, false));
-    expect(setsOf(a, 'bench')[0]).toEqual(set(sid, 'bench', null, 0, false)); // no takeover
-    a.addSet('bench'); // A's next write replaces the whole workout with A's state
+    expect(await writeB.mock.results[0].value).toEqual({ status: 'mismatch', reason: 'stamp' });
+    expect(await running()).toEqual(afterA); // A's done set intact, nothing of B's stale copy
+    expect(b.getState()).toMatchObject({
+      status: 'closed', closedReason: 'external',
+      saveError: 'Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.',
+    });
+    // no retries, no further writes; finishing/discarding from the stale tab is refused too
+    b.addSet('dips');
+    await expect(b.finish()).rejects.toThrow();
+    await b.discard();
+    await b.idle();
+    expect(writeB).toHaveBeenCalledTimes(1);
+    expect(await running()).toEqual(afterA);
+    // tab A is unaffected
+    a.addSet('bench');
     await a.idle();
-    const stored = (await running())!;
-    expect(withoutStamp(stored)).toEqual(withoutStamp(w(a)));
-    expect(stored.sets[0]).toEqual(set(sid, 'bench', null, 0, false));
+    expect(a.getState().status).toBe('ready');
+    expect((await running())!.sets).toHaveLength(2);
+  });
+
+  it('staleTab_discardIsRefused_whenOtherTabWroteMeanwhile', async () => {
+    await withExercises();
+    const a = await ready();
+    const b = await ready({ repo: new FitnessRepository(open(), () => NOW) });
+    a.addExercise('bench');
+    const sid = setsOf(a, 'bench')[0].id;
+    a.updateSet(sid, { weightKg: 80, reps: 5 }); a.toggleDone(sid);
+    await a.idle();
+    await expect(b.discard()).rejects.toThrow('anderen Tab');
+    expect((await running())!.sets).toEqual([set(sid, 'bench', 80, 5)]);
+  });
+
+  it('sameControllerConsecutiveWrites_neverMismatch', async () => {
+    await withExercises();
+    const write = vi.spyOn(repo, 'writeOwnWorkout'); // repo clock is constant: all stamps fall into one millisecond
+    const c = await ready();
+    c.addExercise('bench');
+    const sid = setsOf(c, 'bench')[0].id;
+    for (let i = 1; i <= 50; i++) {
+      c.updateSet(sid, { weightKg: i, reps: i });
+      if (i % 5 === 0) await c.idle(); // mix coalesced bursts and single writes
+      else await Promise.resolve();
+    }
+    c.toggleDone(sid);
+    await c.idle();
+    const results = await Promise.all(write.mock.results.map(r => r.value));
+    expect(results.length).toBeGreaterThan(10);
+    expect(results.every(r => r.status === 'written')).toBe(true);
+    const stamps = results.map(r => r.updatedAt);
+    expect(new Set(stamps).size).toBe(stamps.length); // distinct and increasing despite the constant clock
+    expect([...stamps].sort()).toEqual(stamps);
+    expect(c.getState()).toMatchObject({ status: 'ready', saveError: null });
+    expect(await c.finish()).toBe('saved');
+    expect((await repo.workoutsNow())[0].sets).toEqual([set(sid, 'bench', 50, 50)]);
+  });
+
+  it('remountWhilePreviousSaveInFlight_noFalseMismatch', async () => {
+    await withExercises();
+    const gatedRepo = new GatedRepo(db, () => NOW);
+    const first = make({ repo: gatedRepo });
+    await first.init();
+    first.addExercise('bench');
+    await first.idle();
+    gatedRepo.gated = true;
+    first.addSet('bench');
+    first.dispose(); // leaving the screen: the save is still on its way
+    const second = make({ repo: gatedRepo }); // same tab (same repository), screen opened again at once
+    const init = second.init();
+    await vi.waitFor(() => expect(gatedRepo.gates).toHaveLength(1));
+    gatedRepo.gated = false;
+    gatedRepo.gates.shift()!();
+    await init;
+    expect(setsOf(second, 'bench')).toHaveLength(2); // loaded after the previous controller's write landed
+    second.addSet('bench');
+    await second.idle();
+    expect(second.getState()).toMatchObject({ status: 'ready', saveError: null });
+    expect((await running())!.sets).toHaveLength(3);
+  });
+
+  it('emptyStaleRunningWorkout_isRedatedToToday', async () => {
+    await withExercises();
+    const leftOpen = { id: 'old', date: '2026-11-09', startedAt: '2026-11-09T09:00:00.000Z', finishedAt: null, exerciseOrder: ['bench'], sets: [], quick: null, updatedAt: EPOCH };
+    await repo.saveWorkout(leftOpen);
+    const c = await ready();
+    expect(w(c)).toMatchObject({ id: 'old', date: TODAY, startedAt: NOW_ISO, exerciseOrder: ['bench'], sets: [] });
+    expect(c.getState().staleSince).toBeNull();
+    expect(c.getState().elapsedStartedAt).toBe(NOW_ISO);
+    expect(await running()).toEqual(w(c)); // stored as well (one transaction with the lookup)
+    expect(await repo.workoutsNow()).toHaveLength(1);
+    // the re-dated workout keeps working with the compare-and-swap stamp it got
+    c.addSet('bench');
+    await c.idle();
+    expect(c.getState().status).toBe('ready');
+    expect((await running())!.sets).toHaveLength(1);
+  });
+
+  it('staleRunningWorkoutWithSets_keepsDate_andShowsHint', async () => {
+    await withExercises();
+    const withSets = { id: 'old', date: '2026-11-09', startedAt: '2026-11-09T09:00:00.000Z', finishedAt: null, exerciseOrder: ['bench'], sets: [set('o1', 'bench', 80, 5, false)], quick: null, updatedAt: EPOCH };
+    await repo.saveWorkout(withSets);
+    const before = await running();
+    const write = vi.spyOn(repo, 'writeOwnWorkout');
+    const c = await ready();
+    expect(w(c)).toMatchObject({ id: 'old', date: '2026-11-09', startedAt: '2026-11-09T09:00:00.000Z' });
+    expect(c.getState().staleSince).toBe('2026-11-09');
+    expect(await running()).toEqual(before); // untouched, not even re-stamped
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('externalDeleteDuringInflightWrite_isDetectedAfterDrain', async () => {
+    await withExercises();
+    // the write lands, but its promise is held back: the controller is "not idle" while the deletion is observed
+    class LateRepo extends FitnessRepository {
+      hold = false;
+      gates: (() => void)[] = [];
+      override async writeOwnWorkout(...a: Parameters<FitnessRepository['writeOwnWorkout']>) {
+        const r = await super.writeOwnWorkout(...a);
+        if (this.hold) await new Promise<void>(res => this.gates.push(res));
+        return r;
+      }
+    }
+    const late = new LateRepo(db, () => NOW);
+    const c = make({ repo: late });
+    await c.init();
+    c.addExercise('bench');
+    await c.idle();
+    const seen = notifications(c);
+    late.hold = true;
+    c.addSet('bench');
+    await vi.waitFor(() => expect(late.gates).toHaveLength(1));
+    const before = seen.get();
+    await new FitnessRepository(open(), () => NOW).deleteWorkout(w(c).id); // other tab discards it
+    await vi.waitFor(() => expect(seen.get()).toBeGreaterThan(before)); // observed while the write was pending
+    expect(c.getState().status).toBe('ready');
+    late.hold = false;
+    late.gates.shift()!();
+    await c.idle();
+    expect(c.getState()).toMatchObject({ status: 'closed', closedReason: 'external' });
+    expect(await running()).toBeNull();
+  });
+
+  it('revertAfterFailedSave_clearsSaveError', async () => {
+    await withExercises();
+    class FlakyRepo extends FitnessRepository {
+      fail = false;
+      override async writeOwnWorkout(...a: Parameters<FitnessRepository['writeOwnWorkout']>) {
+        if (this.fail) throw new Error('disk full');
+        return super.writeOwnWorkout(...a);
+      }
+    }
+    const flaky = new FlakyRepo(db, () => NOW);
+    const c = make({ repo: flaky });
+    await c.init();
+    c.addExercise('bench');
+    await c.idle();
+    const id = setsOf(c, 'bench')[0].id;
+    flaky.fail = true;
+    c.updateSet(id, { weightKg: 80 });
+    await c.idle();
+    expect(c.getState().saveError).toEqual(expect.any(String));
+    flaky.fail = false;
+    const write = vi.spyOn(flaky, 'writeOwnWorkout');
+    c.updateSet(id, { weightKg: null }); // back to exactly what is stored: nothing to write
+    await c.idle();
+    expect(write).not.toHaveBeenCalled();
+    expect(c.getState().saveError).toBeNull();
+  });
+
+  it('workoutNewExercise_usesNameRules_duplicateRejected_andNormalised', async () => {
+    await withExercises(); // Bankdrücken (active), Alt (archived)
+    const c = await ready();
+    const dup = { ok: false, error: 'duplicate', message: 'Name existiert bereits' };
+    expect(await c.createExercise('  bankdrücken ', 'CHEST', 'WEIGHT_REPS')).toEqual(dup);
+    expect(await c.createExercise('Bankdru\u0308cken', 'CHEST', 'WEIGHT_REPS')).toEqual(dup); // NFD spelling
+    expect(await c.createExercise(' \t ', 'CHEST', 'WEIGHT_REPS')).toEqual({ ok: false, error: 'blank', message: 'Name darf nicht leer sein' });
+    const r = await c.createExercise('  Kabel \t  Ru\u0308cken ', 'BACK', 'WEIGHT_REPS'); // NFD + runs of whitespace
+    expect(r).toMatchObject({ ok: true, exercise: { name: 'Kabel Rücken', group: 'BACK', kind: 'WEIGHT_REPS', archived: false } });
+    expect(await c.createExercise('alt', 'BACK', 'WEIGHT_REPS')).toMatchObject({ ok: true }); // archived names are free
+    expect(await c.createExercise('KABEL RÜCKEN', 'BACK', 'WEIGHT_REPS')).toEqual(dup);
+    await c.idle();
+    const names = (await repo.exercisesNow()).map(e => e.name).sort();
+    expect(names).toEqual(['Alt', 'Bankdrücken', 'Dips', 'Kabel Rücken', 'alt'].sort());
+    expect(w(c).exerciseOrder).toHaveLength(2); // only the created ones were added
+  });
+
+  it('leaveWithoutSaving_dropsPendingSave', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('w', '2026-11-05', [set('a', 'bench', 80, 5)]));
+    const before = (await stored('w'))!;
+    const flaky = new (class extends FitnessRepository {
+      fail = true;
+      override async writeOwnWorkout(...a: Parameters<FitnessRepository['writeOwnWorkout']>) {
+        if (this.fail) throw new Error('disk full');
+        return super.writeOwnWorkout(...a);
+      }
+    })(db, () => NOW);
+    const c = make({ repo: flaky, workoutId: 'w' });
+    c.leaveOnDispose = true;
+    await c.init();
+    c.updateSet('a', { weightKg: 90 }); // fails: saveError
+    await c.idle();
+    expect(c.getState().saveError).toEqual(expect.any(String));
+    flaky.fail = false;
+    const write = vi.spyOn(flaky, 'writeOwnWorkout');
+    c.updateSet('a', { reps: 6 }); // queued behind nothing yet: drop it in the same tick
+    c.dispose({ dropPending: true });
+    await c.idle();
+    expect(write).not.toHaveBeenCalled(); // neither the queued save, nor a dispose save, nor the leave cleanup
+    expect(await stored('w')).toEqual(before);
+    expect(c.getState()).toMatchObject({ status: 'closed', closedReason: 'disposed' });
   });
 
   it('externalFinishOrDelete_closesWithReason_andRefusesWrites', async () => {
@@ -858,7 +1078,7 @@ describe('live mode', () => {
     b.addExercise('dips'); // stale in-memory copy, same tick as the finish
     await b.idle();
     expect(write2).toHaveBeenCalledTimes(1);
-    expect(await write2.mock.results[0].value).toBe('mismatch');
+    expect(await write2.mock.results[0].value).toEqual({ status: 'mismatch', reason: 'state' });
     expect(b.getState()).toMatchObject({ status: 'closed', closedReason: 'external', saveError: expect.any(String) });
     const all = await repo.workoutsNow();
     expect(all).toHaveLength(1);
@@ -914,7 +1134,7 @@ describe('edit mode', () => {
       expect(c.getState().mode).toBe('edit');
       expect(c.getState().workout).toBeNull();
       c.addExercise('bench'); c.addSet('bench'); c.toggleDone('x'); c.deleteSet('x'); c.removeExercise('bench', { confirmed: true });
-      expect(await c.createExercise('Neu', 'BACK', 'WEIGHT_REPS')).toBeNull();
+      expect(await c.createExercise('Neu', 'BACK', 'WEIGHT_REPS')).toMatchObject({ ok: false, error: 'closed' });
       await c.leave();
       await c.discard();
       await expect(c.finish()).rejects.toThrow();
@@ -1005,7 +1225,8 @@ describe('edit mode', () => {
     await c.leave();
     expect(c.getState().closedReason).toBe('deleted');
     expect(await stored('w')).toBeUndefined();
-    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'w', deletedAt: NOW_ISO }]);
+    // constant clock: the toggle's write was stamped NOW + 1 ms; the tombstone is never older than what it deletes
+    expect(await db.tombstones.toArray()).toEqual([{ kind: 'workout', id: 'w', deletedAt: '2026-11-12T10:00:00.001Z' }]);
     await c.finish(); c.toggleDone('a'); c.addSet('bench');
     await c.idle();
     expect(await repo.workoutsNow()).toEqual([]);
@@ -1210,6 +1431,32 @@ describe('edit mode', () => {
     await c.leave();
     expect(write).not.toHaveBeenCalled();
     expect(await stored('w')).toEqual(newer);
+  });
+
+  it('editMode_staleScreen_doesNotOverwriteSyncedEdit', async () => {
+    await withExercises();
+    await repo.saveWorkout(cleanFinished());
+    const c = await ready({ workoutId: 'w' }); // edit screen open
+    // a sync (other connection, as the sync service does it) applies a newer edit made on another device
+    const syncRepo = new FitnessRepository(open(), () => NOW);
+    const snapshot = await syncRepo.syncSnapshot();
+    const remote = { ...cleanFinished(), sets: [set('a', 'bench', 85, 5)], updatedAt: '2026-11-12T10:30:00.000Z' }; // newer than the local copy
+    await syncRepo.applySyncResult(snapshot, { ...snapshot, workouts: [remote] });
+    const synced = (await stored('w'))!;
+    expect(synced).toEqual(remote);
+    const write = vi.spyOn(repo, 'writeOwnWorkout');
+    c.addSet('bench'); // the next keystroke of the stale screen
+    await c.idle();
+    expect(await write.mock.results[0].value).toEqual({ status: 'mismatch', reason: 'stamp' });
+    expect(c.getState()).toMatchObject({
+      status: 'closed', closedReason: 'external',
+      saveError: 'Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.',
+    });
+    await c.leave(); // leaving/cleanup writes nothing either
+    c.dispose();
+    await c.idle();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(await stored('w')).toEqual(synced);
   });
 
   it('edit_deletedElsewhere_isNotResurrected', async () => {

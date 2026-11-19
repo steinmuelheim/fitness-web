@@ -5,7 +5,7 @@ import { useGuardedNavigate } from '../../app/nav';
 import { QuickEntryController, type QuickEntryOptions, type QuickState } from './quickEntry';
 
 const LOADING: QuickState = {
-  date: '1970-01-01', groups: [], note: '', maxDate: '9999-12-31', loaded: false, notFound: false, saving: false, saveError: false,
+  date: '1970-01-01', groups: [], note: '', maxDate: '9999-12-31', loaded: false, notFound: false, saving: false, saveError: false, conflict: false,
 };
 const noopSubscribe = () => () => undefined;
 

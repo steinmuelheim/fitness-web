@@ -303,6 +303,41 @@ describe('WorkoutDetailScreen', () => {
     expect((await stored(repo))!.sets.map(s => s.id)).toEqual(['s1', 's2'])
   })
 
+  it('leaveWithoutSaving_dropsPendingSave', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady(untidyData())
+    const before = (await stored(repo))!
+    const write = vi.spyOn(repo, 'writeOwnWorkout').mockRejectedValueOnce(new Error('disk full'))
+    await user.click(screen.getByTestId('done_s2')) // a real change whose save fails: it stays unsaved in memory
+    expect(await screen.findByTestId('save_error')).toHaveTextContent('Speichern fehlgeschlagen')
+    await idle()
+    expect(write).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByTestId('btn_leave_without_saving'))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Nicht gespeicherte Änderungen gehen verloren.')
+    await user.click(screen.getByTestId('btn_confirm_leave'))
+    await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/))
+    await idle()
+    expect(write).toHaveBeenCalledTimes(1) // no save on unmount/dispose, no cleanup
+    expect(await stored(repo)).toEqual(before)
+  })
+
+  it('detail_changedBySyncWhileOpen_nextEditRefused_bannerThenLeaves', async () => {
+    const user = userEvent.setup()
+    const name = 'detail-' + Math.random()
+    const repo = await showReady({ ...untidyData(), repo: new FitnessRepository(new FitnessDb(name)) })
+    // a sync (own connection) stores a newer copy from another device while the screen is open
+    const sync = new FitnessRepository(new FitnessDb(name))
+    const snapshot = await sync.syncSnapshot()
+    const newer = wk('w1', '2026-11-05', [set('s1', 'bench', 90, 5)], { updatedAt: '2026-11-12T09:00:00.000Z' })
+    await sync.applySyncResult(snapshot, { ...snapshot, workouts: [newer] })
+    await user.click(screen.getByTestId('btn_add_set_bench'))
+    expect(await screen.findByTestId('save_error'))
+      .toHaveTextContent('Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.')
+    await waitFor(() => expect(loc()).toHaveTextContent(/^\/trainings$/), { timeout: 6000 })
+    await idle()
+    expect(await stored(repo)).toEqual(newer)
+  })
+
   it('detail_strictMode_noSpuriousWrite', async () => {
     const repo = new FitnessRepository(new FitnessDb('detail-' + Math.random()))
     await repo.saveExercises(exercises)

@@ -327,4 +327,62 @@ describe('QuickEntryScreen', () => {
     expect(screen.queryByText('HOME')).toBeNull()
     expect(save()).toBeDisabled()
   })
+
+  it('quickEntryEdit_usesCas', async () => {
+    const name = 'quick-' + Math.random()
+    const repo = new FitnessRepository(new FitnessDb(name))
+    await repo.saveWorkout(quickWk('q1', '2026-11-10', ['LEGS'], 'alt'))
+    const loadedStamp = (await all(repo))[0].updatedAt
+    await show(repo, '/schnell/q1')
+    // after the form was opened another device's newer edit arrives via sync (own connection)
+    const sync = new FitnessRepository(new FitnessDb(name))
+    const snapshot = await sync.syncSnapshot()
+    const newer = { ...quickWk('q1', '2026-11-10', ['BACK'], 'vom Handy'), updatedAt: '2099-01-01T00:00:00.000Z' } // newer than the local copy
+    await sync.applySyncResult(snapshot, { ...snapshot, workouts: [newer] })
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    await userEvent.click(chip('ABS'))
+    await userEvent.click(save())
+    expect(await screen.findByTestId('quick_conflict'))
+      .toHaveTextContent('Dieser Eintrag wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen.')
+    expect(write).toHaveBeenCalledWith('q1', 'finished', expect.anything(), loadedStamp) // the stamp loaded by init()
+    expect(await write.mock.results[0].value).toEqual({ status: 'mismatch', reason: 'stamp' })
+    expect(await all(repo)).toEqual([newer])
+    expect(screen.queryByText('HOME')).toBeNull()
+    expect(save()).toBeDisabled()
+  })
+
+  it('quickEdit_noChange_writesNothing', async () => {
+    const repo = await newRepo([quickWk('q1', '2026-11-10', ['LEGS', 'ABS'], 'Park')])
+    const before = await all(repo)
+    const write = vi.spyOn(repo, 'writeOwnWorkout')
+    const save = vi.spyOn(repo, 'saveWorkout')
+    const ctl = new QuickEntryController(repo, { editId: 'q1', now: NOW })
+    await ctl.init()
+    ctl.toggle('ABS'); ctl.toggle('ABS') // net zero
+    ctl.setNote('Park  ') // trims to the same note
+    ctl.setDate('2026-11-10')
+    expect(await ctl.save()).toBe('saved')
+    expect(write).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    expect(await all(repo)).toEqual(before)
+    // a real change still writes
+    const ctl2 = new QuickEntryController(repo, { editId: 'q1', now: NOW })
+    await ctl2.init()
+    ctl2.setNote('Wald')
+    expect(await ctl2.save()).toBe('saved')
+    expect(write).toHaveBeenCalledTimes(1)
+    expect((await all(repo))[0].quick).toEqual({ groups: ['LEGS', 'ABS'], note: 'Wald' })
+  })
+
+  it('quickNote_isLimitedTo500', async () => {
+    const repo = await newRepo()
+    await show(repo)
+    expect(screen.getByTestId('quick_note')).toHaveAttribute('maxlength', '500')
+    const ctl = new QuickEntryController(repo, { now: NOW, newId: () => 'long' })
+    ctl.toggle('LEGS')
+    ctl.setNote('x'.repeat(600))
+    expect(ctl.getState().note).toHaveLength(500)
+    expect(await ctl.save()).toBe('saved')
+    expect((await all(repo)).find((w) => w.id === 'long')!.quick!.note).toBe('x'.repeat(500))
+  })
 })

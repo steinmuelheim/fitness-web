@@ -12,8 +12,6 @@ export interface WorkoutEditorShellProps {
   commits: InputCommits;
   state: WorkoutState;
   controller: WorkoutController | null;
-  /** Edit mode shows unknown exercise ids as "Unbekannte Übung"; the live screen hides them. */
-  showUnknown: boolean;
   /** Everything above the cards (title, banners, loading / not found). */
   header: ReactNode;
   /** Everything below the "add exercise" button (action buttons, screen specific dialogs). */
@@ -28,7 +26,7 @@ export interface WorkoutEditorShellProps {
  * wiring (provider + control-tap flush), record/tick hints and the undo snackbar, set deletion guard, exercise
  * cards, "add exercise" picker.
  */
-export function WorkoutEditorShell({ commits, state, controller, showUnknown, header, footer, snackbarMs = 6000, nowMs = Date.now }: WorkoutEditorShellProps) {
+export function WorkoutEditorShell({ commits, state, controller, header, footer, snackbarMs = 6000, nowMs = Date.now }: WorkoutEditorShellProps) {
   const snack = useSnackbar(snackbarMs);
   const [picker, setPicker] = useState(false);
 
@@ -83,7 +81,7 @@ export function WorkoutEditorShell({ commits, state, controller, showUnknown, he
         {header}
         {workout && (
           <>
-            <ExerciseList state={state} controller={controller} showUnknown={showUnknown} onDeleteSet={onDeleteSet} />
+            <ExerciseList state={state} controller={controller} onDeleteSet={onDeleteSet} />
             <button type="button" data-testid="btn_add_exercise" disabled={state.status !== 'ready'} onClick={() => setPicker(true)}>+ Übung hinzufügen</button>
           </>
         )}
@@ -92,7 +90,10 @@ export function WorkoutEditorShell({ commits, state, controller, showUnknown, he
           <AddExerciseDialog exercises={[...state.exercises.values()]} inWorkout={workout?.exerciseOrder ?? []}
             onClose={() => setPicker(false)}
             onPick={id => { controller.addExercise(id); setPicker(false); }}
-            onCreate={async (name: string, group: MuscleGroup, kind: ExerciseKind) => (await controller.createExercise(name, group, kind)) !== null} />
+            onCreate={async (name: string, group: MuscleGroup, kind: ExerciseKind) => {
+              const r = await controller.createExercise(name, group, kind);
+              return r.ok ? true : r.message ?? false;
+            }} />
         )}
         <SnackbarHost current={snack.current} onDismiss={snack.dismiss} />
       </main>

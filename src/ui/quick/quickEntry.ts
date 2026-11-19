@@ -16,9 +16,14 @@ export interface QuickState {
   /** A save was started; stays true after success (a second tap must not create a second entry). */
   saving: boolean;
   saveError: boolean;
+  /** Edit mode: the entry was changed elsewhere (other tab, sync) since it was opened; saving is refused. */
+  conflict: boolean;
 }
 
-export type SaveResult = 'saved' | 'blocked' | 'gone' | 'failed';
+export type SaveResult = 'saved' | 'blocked' | 'gone' | 'conflict' | 'failed';
+
+/** Longest note that is stored (longer input is cut). */
+export const NOTE_MAX_LENGTH = 500;
 
 export interface QuickEntryOptions {
   editId?: string;
@@ -38,7 +43,7 @@ export function clampDate(date: LocalDate, today: LocalDate): LocalDate {
 }
 
 export function canSave(s: QuickState): boolean {
-  return s.loaded && !s.notFound && s.groups.length > 0 && !s.saving;
+  return s.loaded && !s.notFound && !s.conflict && s.groups.length > 0 && !s.saving;
 }
 
 const isEditable = (w: Workout | undefined): w is Workout =>
@@ -53,6 +58,8 @@ export class QuickEntryController {
   private readonly editId: string | undefined;
   private disposed = false;
   private saveStarted = false;
+  /** Edit mode: the entry as loaded (compare-and-swap stamp and no-op detection). */
+  private loadedEntry: Workout | null = null;
 
   constructor(private readonly repo: FitnessRepository, opts: QuickEntryOptions = {}) {
     this.now = opts.now ?? (() => new Date());
@@ -61,7 +68,7 @@ export class QuickEntryController {
     const today = this.today();
     this.state = {
       date: today, groups: [], note: '', maxDate: today,
-      loaded: this.editId === undefined, notFound: false, saving: false, saveError: false,
+      loaded: this.editId === undefined, notFound: false, saving: false, saveError: false, conflict: false,
     };
   }
 
@@ -86,6 +93,7 @@ export class QuickEntryController {
     if (this.editId === undefined) return;
     const w = (await this.repo.workoutsNow()).find(x => x.id === this.editId);
     if (!isEditable(w)) { this.set({ loaded: true, notFound: true }); return; }
+    this.loadedEntry = w;
     const groups = MUSCLE_GROUPS.filter(g => w.quick!.groups.includes(g));
     this.set({ loaded: true, notFound: false, date: w.date, groups, note: w.quick!.note ?? '' });
   }
@@ -95,7 +103,7 @@ export class QuickEntryController {
     this.set({ groups: MUSCLE_GROUPS.filter(g => (g === group ? !has : this.state.groups.includes(g))) });
   }
 
-  setNote(note: string): void { this.set({ note }); }
+  setNote(note: string): void { this.set({ note: note.slice(0, NOTE_MAX_LENGTH) }); }
 
   /** Future dates are clamped to today; an empty value (cleared field) is ignored. */
   setDate(date: LocalDate): void {
@@ -105,8 +113,10 @@ export class QuickEntryController {
 
   /**
    * Saves at most once (synchronous guard before the first await). Edit mode re-reads the stored entry and writes
-   * through `writeOwnWorkout(id, 'finished', ...)` (one transaction: exists + finished), so a concurrently deleted
-   * entry is never resurrected and a normal workout is never overwritten.
+   * through `writeOwnWorkout(id, 'finished', ..., loadedStamp)` (one transaction: exists + finished + still the
+   * `updatedAt` loaded by init), so a concurrently deleted entry is never resurrected, a normal workout is never
+   * overwritten and an entry changed elsewhere since it was opened (other tab, sync) is not overwritten ('conflict').
+   * An edit that changes nothing (same date, groups and note) writes nothing (no updatedAt churn for the sync).
    */
   async save(): Promise<SaveResult> {
     const s = this.state;
@@ -117,7 +127,8 @@ export class QuickEntryController {
       const now = this.now();
       const today = formatDate(now);
       const date = clampDate(s.date, today);
-      const note = s.note.trim() === '' ? null : s.note.trim();
+      const trimmed = s.note.slice(0, NOTE_MAX_LENGTH).trim();
+      const note = trimmed === '' ? null : trimmed;
       const quick = { groups: MUSCLE_GROUPS.filter(g => s.groups.includes(g)), note };
       const startedFor = (d: LocalDate): IsoInstant => (d === today ? now.toISOString() : noonLocalIso(d));
 
@@ -128,12 +139,16 @@ export class QuickEntryController {
         });
         return 'saved';
       }
+      const loaded = this.loadedEntry;
       const stored = (await this.repo.workoutsNow()).find(x => x.id === this.editId);
-      if (!isEditable(stored)) { this.saveStarted = false; this.set({ saving: false, notFound: true }); return 'gone'; }
+      if (!isEditable(stored) || loaded === null) { this.saveStarted = false; this.set({ saving: false, notFound: true }); return 'gone'; }
+      // nothing to change: no write (also safe when the stored copy changed meanwhile)
+      if (stored.date === date && JSON.stringify(stored.quick) === JSON.stringify(quick)) return 'saved';
       const startedAt = stored.date === date ? stored.startedAt : startedFor(date);
       const finishedAt = stored.date === date ? (stored.finishedAt ?? startedAt) : startedAt;
-      const r = await this.repo.writeOwnWorkout(this.editId, 'finished', { ...stored, date, startedAt, finishedAt, quick });
-      if (r !== 'written') { this.saveStarted = false; this.set({ saving: false, notFound: true }); return 'gone'; }
+      const r = await this.repo.writeOwnWorkout(this.editId, 'finished', { ...stored, date, startedAt, finishedAt, quick }, loaded.updatedAt);
+      if (r.status === 'mismatch' && r.reason === 'stamp') { this.saveStarted = false; this.set({ saving: false, conflict: true }); return 'conflict'; }
+      if (r.status !== 'written') { this.saveStarted = false; this.set({ saving: false, notFound: true }); return 'gone'; }
       return 'saved';
     } catch {
       this.saveStarted = false;

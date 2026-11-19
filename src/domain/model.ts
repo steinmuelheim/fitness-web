@@ -50,3 +50,16 @@ export function defaultSettings(): Settings {
   for (const g of MUSCLE_GROUPS) groups[g] = { goalPerWeek: 2, minPauseDays: 1 };
   return { groups, minSetsPerDay: 3, minRestDaysPerWeek: 1, updatedAt: EPOCH };
 }
+
+/**
+ * The newest running (unfinished) workout: latest `startedAt`, ties broken by the smaller id. The single rule used by
+ * the repository (resume on /training), the workout controller and Home, so they always agree on WHICH one.
+ */
+export function newestRunning<W extends Workout>(list: readonly W[]): W | null {
+  let best: W | null = null;
+  for (const w of list) {
+    if (w.finishedAt !== null && w.finishedAt !== undefined) continue;
+    if (best === null || w.startedAt > best.startedAt || (w.startedAt === best.startedAt && w.id < best.id)) best = w;
+  }
+  return best;
+}

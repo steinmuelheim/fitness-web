@@ -70,3 +70,6 @@
 .kind input { min-width: 24px; min-height: 24px; }
 .picker-group { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin: 12px 0 4px; }
 .picker-item { display: block; width: 100%; text-align: left; padding: 0 12px; margin-bottom: 4px; }
+
+/* name rule error in "Neue Übung" (same colour as the exercise manager) */
+.modal-form .field-error { color: #ffb4b4; margin: 0; font-size: 0.9rem; }
