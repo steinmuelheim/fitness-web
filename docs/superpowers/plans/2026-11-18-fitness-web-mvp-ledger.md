@@ -1,4 +1,4 @@
-# SDD ledger — plan: /Users/matthiasstein/fitness-web/docs/superpowers/plans/2026-11-18-fitness-web-mvp.md
+# SDD ledger — plan: ./docs/superpowers/plans/2026-11-18-fitness-web-mvp.md
 
 Spec: docs/superpowers/specs/2026-11-18-fitness-web-design.md (+ Android functional spec/ledger/Kotlin reference under ~/fitness-app). Branch: `web-mvp` (base 9ebc257). Workspace: this dir.
 
