@@ -18,6 +18,10 @@ export class FitnessDb extends Dexie {
       exercises: 'id',
       workouts: 'id, date, finishedAt',
       settings: 'id',
+      // Keyed by id ALONE (not kind+id): an exercise and a workout tombstone with the same id would overwrite each
+      // other. Ids are random UUIDs (starter exercises: name-based UUIDs), so this needs the same id for an exercise
+      // and a workout, i.e. hand-edited files. Not migrated to [kind+id] by decision (final review); repository and
+      // merge already compare kind+id in memory.
       tombstones: 'id',
       secrets: 'key',
       meta: 'key',

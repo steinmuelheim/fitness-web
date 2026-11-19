@@ -15,7 +15,8 @@ export const ALLOWED_HOSTS = [
   'bit.ly', // Dexie error-message string (PrematureCommit: "See http://bit.ly/...")
 ]
 
-const URL_RE = /https?:\/\/([A-Za-z0-9.-]+)/gi
+/** http(s) and WebSocket (ws/wss) URLs; the captured group is the host. */
+const URL_RE = /(?:https?|wss?):\/\/([A-Za-z0-9.-]+)/gi
 
 /** @returns {string[]} distinct hosts (in order of appearance) found in `text` that are not allowlisted */
 export function findDisallowedUrls(text, allowed = ALLOWED_HOSTS) {

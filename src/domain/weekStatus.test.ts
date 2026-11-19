@@ -105,4 +105,20 @@ describe('weekCards', () => {
     expect(cards).toHaveLength(9);
     expect(cards.map((c) => c.group)).toEqual([...MUSCLE_GROUPS]);
   });
+
+  it('inProgress_boundary_neededVsNeededMinusOne_customMinSets', () => {
+    const settings = { ...defaultSettings(), minSetsPerDay: 5 };
+    const today = '2026-11-12';
+    expect(chest(today, [setsWorkout(today, 1)], settings).state).toEqual({ kind: 'inProgress', setsToday: 1, needed: 5 });
+    expect(chest(today, [setsWorkout(today, 4)], settings).state).toEqual({ kind: 'inProgress', setsToday: 4, needed: 5 });
+    // exactly `needed` sets: the day counts as trained, no longer "in progress" (pause starts)
+    const atNeeded = chest(today, [setsWorkout(today, 5)], settings);
+    expect(atNeeded.state.kind).toBe('pause');
+    expect(atNeeded.daysThisWeek).toBe(1);
+    expect(chest(today, [], settings).state).toEqual({ kind: 'open' });
+    // default minSetsPerDay 3: 2 in progress, 3 not
+    expect(chest(today, [setsWorkout(today, 2)]).state).toEqual({ kind: 'inProgress', setsToday: 2, needed: 3 });
+    expect(chest(today, [setsWorkout(today, 3)]).state.kind).toBe('pause');
+  });
 });
+

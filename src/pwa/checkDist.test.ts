@@ -47,4 +47,14 @@ describe('check-dist', () => {
     expect(problems.some((p: string) => p.includes('sw.js'))).toBe(true)
     expect(checkDist(join(dir, 'missing')).length).toBeGreaterThan(0)
   })
+
+  it('checkDist_flagsWebSocketUrls', () => {
+    expect(findDisallowedUrls('new WebSocket("wss://live.example.net/socket")')).toEqual(['live.example.net'])
+    expect(findDisallowedUrls("const s = 'ws://10.0.0.5:8080/x'; const t = `WSS://Push.Example.com`")).toEqual(['10.0.0.5', 'push.example.com'])
+    expect(findDisallowedUrls('wss://api.github.com/x')).toEqual([]) // same allowlist as http(s)
+    const dir = mkdtempSync(join(tmpdir(), 'dist-ws-'))
+    writeFileSync(join(dir, 'index.html'), '<script type="module" src="/a.js"></script>')
+    writeFileSync(join(dir, 'a.js'), 'new WebSocket("wss://telemetry.example.io")')
+    expect(checkDist(dir)).toEqual(['a.js: URL to unexpected host telemetry.example.io'])
+  })
 })

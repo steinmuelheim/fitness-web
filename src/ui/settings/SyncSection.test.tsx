@@ -357,6 +357,23 @@ describe('token safety', () => {
     expect(describeSyncError(new Error('x'))).toBe('Abgleich fehlgeschlagen.')
   })
 
+  it('safeText_filtersTokenBearingMessage_branchEqualsToken', async () => {
+    // the only way a fixed text can carry the token: the user pasted the token into the branch field
+    const repo = newRepo()
+    await repo.setMeta(CONFIG_KEY, JSON.stringify({ ...CFG, branch: TOKEN }))
+    await repo.setSecret(TOKEN_KEY, TOKEN)
+    expect(describeSyncError(new NotFoundError('x', 'branch'), { branch: TOKEN })).toContain(TOKEN) // the describer would leak it
+    const gw = { ...memGateway(), test: vi.fn(async () => { throw new NotFoundError('x', 'branch') }), getFile: vi.fn(async () => { throw new NotFoundError('x', 'branch') }) }
+    await show(repo, factoryFor(gw))
+    const user = userEvent.setup()
+    await user.click(btn('btn_sync_test'))
+    expect(await screen.findByTestId('sync_error')).toHaveTextContent(/^Abgleich fehlgeschlagen\.$/)
+    await user.click(btn('btn_sync'))
+    await waitFor(() => expect(gw.getFile).toHaveBeenCalled())
+    expect(await screen.findByTestId('sync_error')).toHaveTextContent(/^Abgleich fehlgeschlagen\.$/)
+    expect(screen.getByTestId('sync_error').textContent).not.toContain(TOKEN)
+  })
+
   it('errorMessages_neverContainToken_realGateway_domAndConsole', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug', 'trace'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}))
     type Spec = number | 'offline' | 'badutf8' | 'nonobject' | 'hang' | 'ok' | 'tokenfile'

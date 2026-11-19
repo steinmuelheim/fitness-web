@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import Dexie from 'dexie';
 import { defaultSettings, EPOCH, MUSCLE_GROUPS, type Exercise, type LoggedSet, type Settings, type Workout } from '../domain/model';
 import { starterExercises } from '../domain/starterExercises';
@@ -130,7 +132,7 @@ describe('repository', () => {
     const w = workout('new');
     const s = { ...defaultSettings(), minSetsPerDay: 7 };
     const tomb = { kind: 'workout' as const, id: 'gone', deletedAt: t1 };
-    await repo.replaceAll({ exercises: [bench, pull], workouts: [w], settings: s, tombstones: [tomb] });
+    await repo.replaceAllForTests({ exercises: [bench, pull], workouts: [w], settings: s, tombstones: [tomb] });
     expect(await repo.workoutsNow()).toEqual([w]);
     expect(await repo.exercisesNow()).toHaveLength(2);
     expect(await repo.settingsNow()).toEqual(s); // taken over verbatim
@@ -138,11 +140,24 @@ describe('repository', () => {
     expect(await repo.getSecret('token')).toBe('abc');
   });
 
+  it('replaceAll_isNotUsedByProductionCode', () => {
+    const root = resolve(__dirname, '..');
+    const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e =>
+      e.isDirectory() ? files(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []);
+    const prod = files(root).filter(f => !f.includes(`${sep}test${sep}`));
+    expect(prod.length).toBeGreaterThan(20);
+    const users = prod.filter(f => !f.endsWith(`${sep}data${sep}repository.ts`) && /\breplaceAllForTests\b/.test(readFileSync(f, 'utf8')));
+    expect(users).toEqual([]);
+    // the old production name is gone (String.prototype.replaceAll calls take a string/regex, not an object)
+    const old = prod.filter(f => /\.replaceAll\(\s*\{/.test(readFileSync(f, 'utf8')));
+    expect(old).toEqual([]);
+  });
+
   it('replaceAll_rollsBackOnFailure', async () => {
     await repo.saveExercise(bench);
     await repo.saveWorkout(workout('keep'));
     const bad = { ...workout('bad'), boom: () => 1 } as unknown as Workout; // not structured-cloneable
-    await expect(repo.replaceAll({
+    await expect(repo.replaceAllForTests({
       exercises: [pull], workouts: [workout('ok'), bad], settings: defaultSettings(), tombstones: [],
     })).rejects.toBeTruthy();
     expect((await repo.exercisesNow()).map(e => e.id)).toEqual(['e1']);
@@ -329,10 +344,10 @@ describe('secrets', () => {
     await repo.setSecret('pat', 'ghp_x');
     expect(await repo.getSecret('pat')).toBe('ghp_x');
     expect(await repo.workoutsNow()).toEqual([]);
-    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    await repo.replaceAllForTests({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
     expect(await repo.getSecret('pat')).toBe('ghp_x');
     await db.meta.put({ key: 'm', value: 'v' });
-    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    await repo.replaceAllForTests({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
     expect((await db.meta.get('m'))?.value).toBe('v');
     await repo.setSecret('pat', null);
     expect(await repo.getSecret('pat')).toBeNull();
@@ -345,7 +360,7 @@ describe('sync support', () => {
     await repo.setMeta('lastSyncAt', NOW_ISO);
     expect(await repo.getMeta('lastSyncAt')).toBe(NOW_ISO);
     expect(await repo.getSecret('lastSyncAt')).toBeNull();
-    await repo.replaceAll({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
+    await repo.replaceAllForTests({ exercises: [], workouts: [], settings: defaultSettings(), tombstones: [] });
     expect(await repo.getMeta('lastSyncAt')).toBe(NOW_ISO);
     await repo.setMeta('lastSyncAt', null);
     expect(await repo.getMeta('lastSyncAt')).toBeNull();

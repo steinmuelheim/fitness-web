@@ -277,7 +277,12 @@ export class FitnessRepository {
 
   exerciseCount(): Promise<number> { return this.db.exercises.count(); }
 
-  async replaceAll(data: { exercises: Exercise[]; workouts: Workout[]; settings: Settings; tombstones: Tombstone[] }): Promise<void> {
+  /**
+   * @deprecated TEST-ONLY: wipes EVERYTHING incl. a running workout and writes `data` verbatim. Production code
+   * never calls it (imports use `applyImportResult`, sync uses `applySyncResult`); `replaceAll_isNotUsedByProductionCode`
+   * guards that.
+   */
+  async replaceAllForTests(data: { exercises: Exercise[]; workouts: Workout[]; settings: Settings; tombstones: Tombstone[] }): Promise<void> {
     const { db } = this;
     await db.transaction('rw', db.exercises, db.workouts, db.settings, db.tombstones, async () => {
       await Promise.all([db.exercises.clear(), db.workouts.clear(), db.settings.clear(), db.tombstones.clear()]);

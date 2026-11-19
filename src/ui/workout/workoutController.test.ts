@@ -1064,6 +1064,41 @@ describe('live mode', () => {
     expect(c.getState()).toMatchObject({ status: 'closed', closedReason: 'disposed' });
   });
 
+  it('finishedElsewhere_whileOwnWriteInFlight_closesOnlyAfterTheWriteIsRefused', async () => {
+    await withExercises();
+    const gatedRepo = new GatedRepo(db, () => NOW);
+    const a = make({ repo: gatedRepo });
+    await a.init();
+    a.addExercise('bench');
+    await a.idle();
+    const b = await ready({ repo: new FitnessRepository(open(), () => NOW) }); // other tab
+    const sid = setsOf(b, 'bench')[0].id;
+    b.updateSet(sid, { weightKg: 80, reps: 5 }); b.toggleDone(sid);
+    await b.idle();
+    // b's writes changed the stamp; use a fresh a2 that loaded b's state so only the finish matters
+    const a2 = make({ repo: gatedRepo });
+    await a2.init();
+    const seen = notifications(a2);
+    gatedRepo.gated = true;
+    a2.addSet('bench'); // a2's write is queued/in flight (held back)
+    await vi.waitFor(() => expect(gatedRepo.gates).toHaveLength(1));
+    const before = seen.get();
+    expect(await b.finish()).toBe('saved'); // finished in the other tab meanwhile
+    await vi.waitFor(() => expect(seen.get()).toBeGreaterThan(before)); // a2 observed the finished copy
+    expect(a2.getState().status).toBe('ready'); // not idle: the observation alone does not close (idle guard)
+    gatedRepo.gated = false;
+    gatedRepo.gates.shift()!();
+    await a2.idle();
+    expect(a2.getState()).toMatchObject({
+      status: 'closed', closedReason: 'external', saveError: 'Dieses Training wurde inzwischen an anderer Stelle beendet oder gelöscht.',
+    });
+    const all = await repo.workoutsNow();
+    expect(all).toHaveLength(1);
+    expect(all[0].finishedAt).toBe(NOW_ISO);
+    expect(all[0].sets).toEqual([set(sid, 'bench', 80, 5)]);
+    a.dispose();
+  });
+
   it('externalFinishOrDelete_closesWithReason_andRefusesWrites', async () => {
     await withExercises();
     // path 1: the guarded write is refused (the change comes before the observation)
@@ -1313,7 +1348,7 @@ describe('edit mode', () => {
   /** Spies on every repository write. */
   const spyWrites = () => [
     vi.spyOn(repo, 'writeOwnWorkout'), vi.spyOn(repo, 'saveWorkout'), vi.spyOn(repo, 'deleteWorkout'),
-    vi.spyOn(repo, 'saveExercise'), vi.spyOn(repo, 'replaceAll'), vi.spyOn(repo, 'applySyncResult'),
+    vi.spyOn(repo, 'saveExercise'), vi.spyOn(repo, 'replaceAllForTests'), vi.spyOn(repo, 'applySyncResult'),
   ];
   const cleanFinished = () => finished('w', '2026-11-05', [set('a', 'bench', 80, 5), set('b', 'bench', 82.5, 3)]);
 
