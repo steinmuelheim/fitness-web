@@ -6,7 +6,9 @@ Hinweise:
 
 - „aus Review" in Klammern heißt: Der Punkt stammt aus einer offenen Frage der Code-Prüfung.
 - Mache vor jedem Test einen Export (Einstellungen → „Daten sichern" → „Daten exportieren").
-- Teste den Abgleich mit dem privaten Repository `fitness-data` und einem eigenen Test-Token.
+- Teste den Abgleich mit einem eigenen Wegwerf-Repository (privat, mit README, zum Beispiel `fitness-data-test`) und einem eigenen Test-Token, vor allem die Konflikt- und Löschtests. Nimm dafür nicht dein echtes `fitness-data`.
+- Zeigt GitHub bei den Actions eine Warnung zur Node-Version, die Versionen in `.github/workflows/deploy.yml` anheben.
+- Bekannte Grenze: Löschvermerke werden lokal nur nach ihrer ID gespeichert (nicht nach Art und ID). Das betrifft nur von Hand bearbeitete Dateien, in denen eine Übung und ein Training dieselbe ID haben.
 
 ## Wenn etwas schiefgeht
 
@@ -136,7 +138,14 @@ Hinweise:
 
 ## 11. Abgleich über GitHub
 
-Vorbereitung: Repository `fitness-data` (privat, mit README) und Token (Contents: Read and write) bereit.
+Vorbereitung: Wegwerf-Repository (privat, mit README) und Token (Contents: Read and write) bereit.
+
+- [ ] **iPhone: nur in der Home-Bildschirm-App einrichten**
+  Schritte: Abgleich in der installierten App (Symbol auf dem Home-Bildschirm) einrichten, nicht im Safari-Tab. Danach die Adresse zusätzlich in Safari öffnen.
+  Erwartet: In der App ist der Abgleich eingerichtet. Safari zeigt eigene, getrennte Daten ohne Abgleich (das ist so gewollt: getrennter Speicher).
+- [ ] **Neues Gerät: zuerst abgleichen**
+  Schritte: Auf einem neuen Gerät den Abgleich einrichten und sofort „Synchronisieren", BEVOR du eine Einstellung änderst. Erst danach Wochenziele o. Ä. anpassen und erneut abgleichen.
+  Erwartet: Das neue Gerät übernimmt die Einstellungen der anderen Geräte. (Änderst du vorher etwas, überschreibt dieser Stand die Einstellungen der anderen Geräte, weil Einstellungen als Ganzes abgeglichen werden.)
 
 - [ ] **Erstes Gerät (A)**
   Schritte: Einstellungen → „Synchronisation". „Repository" (`<name>/fitness-data`), „Gerätename" und „Token" eintragen. „Speichern" → „Verbindung testen" → „Synchronisieren".
@@ -207,6 +216,9 @@ Vorbereitung: Repository `fitness-data` (privat, mit README) und Token (Contents
 - [ ] **Update während eines Trainings**
   Schritte: Training starten, einen Satz abhaken. Ein Gewicht tippen (z. B. `77`), ohne das Feld zu verlassen. Dann direkt „Jetzt neu laden" tippen.
   Erwartet: Nach dem Neuladen ist der Wert `77` noch da. Das Training läuft weiter. (aus Review: Neuladen im Training, Wert darf nicht verloren gehen)
+- [ ] **Update mit zwei offenen Fenstern**
+  Schritte: Die App in zwei Fenstern oder Tabs öffnen. Im zweiten Fenster etwas tippen, ohne das Feld zu verlassen. Im ersten Fenster „Jetzt neu laden" tippen.
+  Erwartet: Das zweite Fenster lädt von selbst neu. Deshalb: vorher im anderen Fenster fertig tippen. Notiere, ob der getippte Wert erhalten blieb.
 - [ ] **Neue Version aktiv**
   Schritte: Nach dem Neuladen die neue Änderung prüfen.
   Erwartet: Die neue Version läuft. Der Hinweis erscheint nicht erneut.
@@ -216,6 +228,15 @@ Vorbereitung: Repository `fitness-data` (privat, mit README) und Token (Contents
 - [ ] **Zwei Tabs**
   Schritte: In einem Browser die App in zwei Tabs öffnen. Im ersten ein Training starten. Im zweiten „Training starten".
   Erwartet: Es gibt nur ein laufendes Training. Der zweite Tab setzt es fort oder zeigt „Training fortsetzen". Es entsteht kein zweites. (aus Review: Mehrfach-Tab nur mit Fake geprüft)
+- [ ] **Zwei Tabs bearbeiten dasselbe Training**
+  Schritte: Training in Tab 1 starten, einen Satz mit `80` × `5` abhaken. Tab 2 war schon vorher auf „Training" offen (nicht neu geladen): dort eine Übung hinzufügen oder einen Wert ändern.
+  Erwartet: Tab 2 zeigt „Dieses Training wurde in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen." und schließt das Training. Der abgehakte Satz aus Tab 1 ist erhalten (Tab 1 neu öffnen bzw. in „Trainings" nach dem Beenden prüfen). Nichts wird überschrieben.
+- [ ] **Bearbeitung offen, während ein Abgleich eine neuere Fassung bringt**
+  Schritte: Auf Gerät A ein beendetes Training bearbeiten und abgleichen. Auf Gerät B dasselbe Training vorher in der Bearbeitung öffnen (offen lassen), dann in einem zweiten Tab auf B „Synchronisieren". Danach im Bearbeiten-Tab auf B einen Wert ändern.
+  Erwartet: B meldet „… in einem anderen Tab oder durch den Abgleich geändert. Bitte neu öffnen." und verlässt die Bearbeitung. Das Training zeigt die Fassung von A, auch auf A nach dem nächsten Abgleich.
+- [ ] **Leeres Training von gestern**
+  Schritte: „Training starten" öffnen, ohne etwas einzutragen, zurück. Am nächsten Tag „Training fortsetzen" bzw. „Training starten".
+  Erwartet: Das Training läuft ab heute (kein Hinweis „läuft seit …"). Ein Training mit eingetragenen Sätzen behält dagegen sein Datum und zeigt den Hinweis.
 - [ ] **Zurück aus dem Training**
   Schritte: Training starten, Zurück-Geste bzw. Browser-Zurück.
   Erwartet: Du landest auf der Startseite. Das Training läuft weiter („Training fortsetzen").

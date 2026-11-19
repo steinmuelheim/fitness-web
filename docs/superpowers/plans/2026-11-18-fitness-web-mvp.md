@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, React, Vite, `react-router` (HashRouter), Dexie + `fake-indexeddb` (Tests), `vite-plugin-pwa`, Vitest + Testing Library (jsdom), `js-md5` (für v3-UUIDs). npm als Paketmanager. Node liegt unter `~/.local/node/bin` (Version 26).
 
-**Spec:** `docs/superpowers/specs/2026-11-18-fitness-web-design.md`. Funktional binding: `/Users/matthiasstein/fitness-app/docs/superpowers/specs/2026-11-09-fitness-tracker-design.md` (+ `2026-11-10-startuebungen.md`). Referenz mit allen Entscheidungen und bekannten Fallstricken: `/Users/matthiasstein/fitness-app/docs/superpowers/plans/2026-11-10-fitness-tracker-mvp-ledger.md`. **Kotlin-Quellen sind die Vorlage zum Portieren**: Logik `/Users/matthiasstein/fitness-app/app/src/main/java/app/fitness/` (`domain/`, `data/`, `ui/`), Tests `/Users/matthiasstein/fitness-app/app/src/test/java/app/fitness/`. Wo dieser Plan „portiere X" sagt, gelten alle Testfälle der genannten Kotlin-Testdatei (gleiche Namen in camelCase, gleiche Werte) und das Verhalten der Kotlin-Quelle, sofern die Spec nichts anderes festlegt.
+**Spec:** `docs/superpowers/specs/2026-11-18-fitness-web-design.md`. Funktional binding: `~/fitness-app/docs/superpowers/specs/2026-11-09-fitness-tracker-design.md` (+ `2026-11-10-startuebungen.md`). Referenz mit allen Entscheidungen und bekannten Fallstricken: `~/fitness-app/docs/superpowers/plans/2026-11-10-fitness-tracker-mvp-ledger.md`. **Kotlin-Quellen sind die Vorlage zum Portieren**: Logik `~/fitness-app/app/src/main/java/app/fitness/` (`domain/`, `data/`, `ui/`), Tests `~/fitness-app/app/src/test/java/app/fitness/`. Wo dieser Plan „portiere X" sagt, gelten alle Testfälle der genannten Kotlin-Testdatei (gleiche Namen in camelCase, gleiche Werte) und das Verhalten der Kotlin-Quelle, sofern die Spec nichts anderes festlegt.
 
 ## Global Constraints
 
@@ -26,7 +26,7 @@
 
 ## Execution environment (für Implementierer)
 
-- `export PATH="$HOME/.local/node/bin:$PATH"`; arbeite in `/Users/matthiasstein/fitness-web`. Bash ist sandboxed: schreiben nur im Projektordner und `$TMPDIR`; npm-Downloads brauchen `registry.npmjs.org` (bei Block: BLOCKED mit dem Host melden, Sandbox nie umgehen). Git-Commits funktionieren im Projektordner.
+- `export PATH="$HOME/.local/node/bin:$PATH"`; arbeite in `~/fitness-web`. Bash ist sandboxed: schreiben nur im Projektordner und `$TMPDIR`; npm-Downloads brauchen `registry.npmjs.org` (bei Block: BLOCKED mit dem Host melden, Sandbox nie umgehen). Git-Commits funktionieren im Projektordner.
 - Es gibt keinen Browser/Emulator: UI-Tests laufen in jsdom. Was nur ein echtes Gerät zeigt (iOS-Safe-Area, Tastatur, „Zum Home-Bildschirm“, Service Worker) wird in `docs/manual-device-checklist.md` für Matthias gesammelt (Task 19).
 
 ## Review Focus

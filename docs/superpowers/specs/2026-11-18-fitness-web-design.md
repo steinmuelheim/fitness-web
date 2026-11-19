@@ -5,9 +5,9 @@ Dieses Dokument ist die Änderung gegenüber dem Android-Design. **Funktional gi
 
 ## Quellen (lesen!)
 
-- Funktionales Design (binding für alle Funktionen, Regeln, Texte, Bildschirme): `/Users/matthiasstein/fitness-app/docs/superpowers/specs/2026-11-09-fitness-tracker-design.md` (inkl. Präzisierungen 1–10) und `.../2026-11-10-startuebungen.md` (Startliste, 49 Übungen).
-- Ausführungsprotokoll der Android-Umsetzung mit allen getroffenen Entscheidungen, Rulings und bekannten Fallstricken: `/Users/matthiasstein/fitness-app/docs/superpowers/plans/2026-11-10-fitness-tracker-mvp-ledger.md`.
-- Referenzimplementierung (Kotlin) der Fachlogik und Testfälle, als Vorlage zum Portieren: `/Users/matthiasstein/fitness-app/app/src/main/java/app/fitness/domain/` (Model, Counting, WeekStatus, RestDay, Records) und die zugehörigen Tests unter `app/src/test/java/app/fitness/domain/`. Die UI-Logik (ViewModels) unter `app/src/main/java/app/fitness/ui/` ist ebenfalls Referenz für das Verhalten.
+- Funktionales Design (binding für alle Funktionen, Regeln, Texte, Bildschirme): `~/fitness-app/docs/superpowers/specs/2026-11-09-fitness-tracker-design.md` (inkl. Präzisierungen 1–10) und `.../2026-11-10-startuebungen.md` (Startliste, 49 Übungen).
+- Ausführungsprotokoll der Android-Umsetzung mit allen getroffenen Entscheidungen, Rulings und bekannten Fallstricken: `~/fitness-app/docs/superpowers/plans/2026-11-10-fitness-tracker-mvp-ledger.md`.
+- Referenzimplementierung (Kotlin) der Fachlogik und Testfälle, als Vorlage zum Portieren: `~/fitness-app/app/src/main/java/app/fitness/domain/` (Model, Counting, WeekStatus, RestDay, Records) und die zugehörigen Tests unter `app/src/test/java/app/fitness/domain/`. Die UI-Logik (ViewModels) unter `app/src/main/java/app/fitness/ui/` ist ebenfalls Referenz für das Verhalten.
 
 ## Absicht und Warum
 

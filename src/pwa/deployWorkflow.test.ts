@@ -13,7 +13,7 @@ describe('deploy workflow', () => {
     expect(yml).toMatch(/permissions:\s*\n\s+contents: read\s*\n\s+pages: write\s*\n\s+id-token: write/)
     expect(yml).toMatch(/concurrency:\s*\n\s+group: pages/)
     expect(yml).toContain('VITE_BASE: /${{ github.event.repository.name }}/')
-    expect(yml).toMatch(/node-version: 22/)
+    expect(yml).toMatch(/node-version: 24\n/) // jsdom needs Node >= 22.22; 24 is the current LTS
 
     const order = ['npm ci', 'npm run typecheck', 'npm run test', 'npm run build', 'npm run check:dist', 'actions/configure-pages', 'actions/upload-pages-artifact']
     const idx = order.map((s) => yml.indexOf(s))
