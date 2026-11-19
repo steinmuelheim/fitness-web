@@ -56,15 +56,30 @@ describe('chartMath', () => {
     expect(yAxisRange([0, 10]).lo).toBe(0)
   })
 
-  it('yAxisTicks_coverMinToMax_threeDistinctIncreasing', () => {
-    for (const vs of [[80, 92.5], [0, 10], [5, 5], [0, 0], [0.2, 0.4], [1, 1000], [3, 3.1]]) {
+  const increasing = (t: number[]) => t.every((v, i) => i === 0 || t[i - 1] < v)
+
+  it('yAxisTicks_coverMinToMax_threeOrFourDistinctIncreasing', () => {
+    for (const vs of [[80, 92.5], [0, 10], [5, 5], [0, 0], [0.2, 0.4], [1, 1000], [3, 3.1], [100, 130], [70, 100]]) {
       const { lo, hi } = yAxisRange(vs)
       const t = yAxisTicks(lo, hi)
-      expect(t).toHaveLength(3)
-      expect(t[0]).toBeLessThan(t[1])
-      expect(t[1]).toBeLessThan(t[2])
+      expect(t.length).toBeGreaterThanOrEqual(3)
+      expect(t.length).toBeLessThanOrEqual(4)
+      expect(increasing(t)).toBe(true)
       expect(t[0]).toBeGreaterThanOrEqual(0)
     }
+  })
+
+  it('yAxisTicks_hundredToHundredThirty_niceFourTicks', () => {
+    const r = yAxisRange([100, 130]) // 98.5 .. 131.5: step 20 fits only twice, step 10 four times
+    expect(yAxisTicks(r.lo, r.hi)).toEqual([100, 110, 120, 130])
+  })
+
+  it('yAxisTicks_70to100_nice', () => {
+    const r = yAxisRange([70, 100])
+    expect(yAxisTicks(r.lo, r.hi)).toEqual([70, 80, 90, 100])
+    // finest step with 3-4 multiples wins; 4 with the smaller step beats 3 with a larger one
+    expect(yAxisTicks(75.5, 82.5)).toEqual([76, 78, 80, 82])
+    expect(yAxisTicks(0, 31.5, { integerOnly: true })).toEqual([0, 10, 20, 30])
   })
 
   it('yAxisTicks_niceNumbers_examples', () => {
@@ -84,21 +99,20 @@ describe('chartMath', () => {
     for (const vs of [[20, 25], [0, 3], [5, 5], [0, 0], [1, 2], [10, 12], [100, 101]]) {
       const { lo, hi } = yAxisRange(vs)
       const t = yAxisTicks(lo, hi, { integerOnly: true })
-      expect(t).toHaveLength(3)
+      expect(t.length === 3 || t.length === 4).toBe(true)
       for (const v of t) { expect(Number.isInteger(v)).toBe(true); expect(v).toBeGreaterThanOrEqual(0) }
-      expect(t[0]).toBeLessThan(t[1])
-      expect(t[1]).toBeLessThan(t[2])
+      expect(increasing(t)).toBe(true)
     }
   })
 
   it('yAxisTicks_fallbackKeepsThreeDistinct', () => {
-    // fewer than three multiples of any nice step fit: lo/mid/hi rounded
-    expect(yAxisTicks(79.4, 80.4)).toHaveLength(3)
-    for (const [lo, hi] of [[0, 0.01], [5, 5.04], [1, 1.001], [0.3, 0.9], [4.2, 5.7]]) {
+    // no nice step has 3-4 multiples inside (step 1: five, step 2 and 2.5: two): lo/mid/hi rounded
+    expect(yAxisTicks(0.9, 5.1)).toEqual([0.9, 3, 5.1])
+    expect(yAxisTicks(79.4, 80.4)).toEqual([79.5, 79.75, 80, 80.25]) // nice now (was a fallback with 3-only)
+    for (const [lo, hi] of [[0, 0.01], [5, 5.04], [1, 1.001], [0.3, 0.9], [4.2, 5.7], [0.9, 5.1]]) {
       const t = yAxisTicks(lo, hi)
-      expect(t).toHaveLength(3)
-      expect(t[0]).toBeLessThan(t[1])
-      expect(t[1]).toBeLessThan(t[2])
+      expect(t.length === 3 || t.length === 4).toBe(true)
+      expect(increasing(t)).toBe(true)
     }
     expect(yAxisTicks(0, 0.01)).toEqual([0, 0.005, 0.01])
     const t = yAxisTicks(20.2, 21.8, { integerOnly: true }) // only 21 fits

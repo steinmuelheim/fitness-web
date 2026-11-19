@@ -22,7 +22,10 @@ const STEP_MULTIPLIERS = [1, 2, 2.5, 5];
 const EPS = 1e-9;
 const clean = (v: number) => { const r = Math.round(v * 1e9) / 1e9; return r === 0 ? 0 : r; };
 
-/** Three "nice" multiples of a step in {1,2,2.5,5}x10^k inside [lo, hi], or null if no step yields exactly three. */
+/**
+ * Three or four "nice" multiples of the SMALLEST step in {1,2,2.5,5}x10^k that has 3-4 multiples inside [lo, hi],
+ * or null if no step does (e.g. 98.5-131.5 kg: step 10 gives 100/110/120/130).
+ */
 function niceTicks(lo: number, hi: number, integerOnly: boolean): number[] | null {
   for (let k = -6; k <= 9; k++) {
     for (const m of STEP_MULTIPLIERS) {
@@ -31,8 +34,8 @@ function niceTicks(lo: number, hi: number, integerOnly: boolean): number[] | nul
       const first = Math.ceil(lo / s - EPS);
       const last = Math.floor(hi / s + EPS);
       const count = last - first + 1;
-      if (count > 3) continue; // steps ascend, so the first step with <= 3 multiples decides
-      return count === 3 ? [first, first + 1, first + 2].map((i) => clean(i * s)) : null;
+      if (count < 3 || count > 4) continue; // steps ascend: the first step with 3-4 multiples is the finest one
+      return Array.from({ length: count }, (_, i) => clean((first + i) * s));
     }
   }
   return null;
@@ -54,8 +57,9 @@ function fallbackTicks(lo: number, hi: number, integerOnly: boolean): number[] {
 }
 
 /**
- * Exactly three distinct, strictly increasing ticks: nice multiples of {1,2,2.5,5}x10^k inside [lo, hi]
- * (integers only for `integerOnly`); if no such triple exists, lo/mid/hi rounded (1 decimal, finer if needed).
+ * Three or four distinct, strictly increasing ticks: nice multiples of {1,2,2.5,5}x10^k inside [lo, hi]
+ * (integers only for `integerOnly`); if no step yields 3-4 of them, three ticks lo/mid/hi rounded (1 decimal,
+ * finer if needed).
  */
 export function yAxisTicks(lo: number, hi: number, opts: { integerOnly?: boolean } = {}): number[] {
   const integerOnly = opts.integerOnly === true;
