@@ -1075,7 +1075,7 @@ describe('live mode', () => {
     const sid = setsOf(b, 'bench')[0].id;
     b.updateSet(sid, { weightKg: 80, reps: 5 }); b.toggleDone(sid);
     await b.idle();
-    // b's writes changed the stamp; use a fresh a2 that loaded b's state so only the finish matters
+    a.dispose(); // a's copy is stale now; a2 is this tab's screen opened after b's writes (only the finish matters)
     const a2 = make({ repo: gatedRepo });
     await a2.init();
     const seen = notifications(a2);
@@ -1096,7 +1096,6 @@ describe('live mode', () => {
     expect(all).toHaveLength(1);
     expect(all[0].finishedAt).toBe(NOW_ISO);
     expect(all[0].sets).toEqual([set(sid, 'bench', 80, 5)]);
-    a.dispose();
   });
 
   it('externalFinishOrDelete_closesWithReason_andRefusesWrites', async () => {
