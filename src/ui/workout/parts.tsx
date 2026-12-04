@@ -35,6 +35,11 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
   const [blurTick, setBlurTick] = useState(0);
   const focused = useRef(false);
   const dirty = useRef(false);
+  // First focus of a focus session selects the whole text (typing overwrites the prefill); later taps place the caret.
+  const freshFocus = useRef(false);
+  const freshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectAll = (el: HTMLInputElement) => { try { el.select(); } catch { /* not selectable */ } };
+  useEffect(() => () => { if (freshTimer.current !== null) clearTimeout(freshTimer.current); }, []);
   const latest = useRef({ text, parse, onValue });
   latest.current = { text, parse, onValue };
   const commits = useContext(InputCommitContext);
@@ -60,9 +65,19 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
       inputMode={inputMode} autoComplete="off" enterKeyHint="done" value={text}
       onFocus={e => {
         focused.current = true;
+        const el = e.currentTarget;
+        freshFocus.current = true;
+        if (freshTimer.current !== null) clearTimeout(freshTimer.current);
+        freshTimer.current = setTimeout(() => { freshFocus.current = false; }, 400);
+        setTimeout(() => { if (focused.current) selectAll(el); }, 0); // iOS applies its own caret after focus
         if (typeof e.target.scrollIntoView === 'function') e.target.scrollIntoView({ block: 'center' });
       }}
-      onBlur={() => { commit(); focused.current = false; setBlurTick(t => t + 1); }}
+      onClick={e => { // iOS Safari deselects after focus: re-select once, for the tap that focused the field
+        if (!freshFocus.current) return;
+        freshFocus.current = false;
+        selectAll(e.currentTarget);
+      }}
+      onBlur={() => { freshFocus.current = false; commit(); focused.current = false; setBlurTick(t => t + 1); }}
       onKeyDown={e => { if (e.key === 'Enter') commit(); }}
       onChange={e => {
         const t = e.target.value;

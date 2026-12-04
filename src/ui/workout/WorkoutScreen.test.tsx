@@ -183,6 +183,28 @@ describe('WorkoutScreen', () => {
     } finally { delete (navigator as { vibrate?: unknown }).vibrate }
   })
 
+  it('focusingPrefilledField_selectsAllText_typingOverwrites_secondTapKeepsCaret', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 82.5, 5, false)])] })
+    const w = input('weight_s1')
+    act(() => { w.focus() })
+    await waitFor(() => { expect(w.selectionStart).toBe(0); expect(w.selectionEnd).toBe(w.value.length) })
+    expect(w.value).toBe('82,5')
+    fireEvent.click(w) // the tap that focused the field: still fully selected
+    expect(w.selectionEnd).toBe(4)
+    w.setSelectionRange(1, 1) // user places the caret
+    fireEvent.click(w)
+    await new Promise(r => setTimeout(r, 20))
+    expect([w.selectionStart, w.selectionEnd]).toEqual([1, 1])
+    w.setSelectionRange(0, 4)
+    await user.keyboard('9')
+    expect(w.value).toBe('9')
+    const r = input('reps_s1')
+    await user.click(r)
+    await user.keyboard('8')
+    expect(r.value).toBe('8')
+  })
+
   it('tickRejected_showsSnackbar', async () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [running([set('s1', 'bench', null, 0, false), set('d1', 'dips', null, 0, false)])] })
@@ -632,8 +654,10 @@ describe('WorkoutScreen', () => {
   it('undoneSet_stillPushesPerKeystroke', async () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 12, false)])] })
-    await user.type(input('weight_s1'), '{Backspace}') // 8, still focused
+    await user.type(input('weight_s1'), '8') // overwrites the selected prefill, still focused
     await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(8))
+    await user.keyboard('5')
+    await waitFor(async () => expect((await stored(repo))!.sets[0].weightKg).toBe(85))
     expect(input('weight_s1')).toHaveFocus()
   })
 
