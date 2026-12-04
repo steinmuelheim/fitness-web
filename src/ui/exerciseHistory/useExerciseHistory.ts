@@ -1,10 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useExercises, useWorkouts } from '../../app/useLiveData';
 import { formatWeight } from '../../domain/dates';
 import type { Exercise, LocalDate } from '../../domain/model';
 import { sessionPoints, sessionsWithoutProgress } from '../../domain/records';
-
-export type Metric = 'E1RM' | 'WEIGHT';
 
 /** Number of sessions without progress from which the stagnation hint is shown. */
 export const STAGNATION_THRESHOLD = 4;
@@ -18,6 +16,17 @@ export const formatAxisDate = (d: LocalDate): string => {
   return `${day}.${m}.`;
 };
 
+/** One chart section: the series with its header values. */
+export interface HistorySeries {
+  key: 'weight' | 'reps';
+  heading: string;
+  unit: string;
+  values: number[];
+  latest: number | null;
+  best: number | null;
+  description: string;
+}
+
 export type HistoryView =
   | { status: 'loading' }
   | { status: 'error' }
@@ -26,29 +35,19 @@ export type HistoryView =
       status: 'ready';
       exercise: Exercise;
       repsOnly: boolean;
-      metric: Metric;
-      setMetric: (m: Metric) => void;
-      metricLabel: string;
-      unit: string;
-      values: number[];
+      /** Weight (and reps of the heaviest set) per session; REPS_ONLY: only the reps series. */
+      series: HistorySeries[];
       dates: LocalDate[];
-      latest: number | null;
-      best: number | null;
       hasChart: boolean;
+      /** Hints follow the weight series (REPS_ONLY: reps). */
       withoutProgress: number;
       stagnating: boolean;
       newBest: boolean;
-      description: string;
     };
-
-export function metricLabel(repsOnly: boolean, metric: Metric): string {
-  return repsOnly ? 'Wiederholungen' : metric === 'WEIGHT' ? 'Höchstes Gewicht' : 'Geschätztes Maximum';
-}
 
 export function useExerciseHistory(exerciseId: string): HistoryView {
   const exercises = useExercises();
   const workouts = useWorkouts();
-  const [metric, setMetric] = useState<Metric>('E1RM');
   const ex = exercises.data?.find(e => e.id === exerciseId);
   const wk = workouts.data;
   const points = useMemo(() => (ex && wk ? sessionPoints(ex, wk) : []), [ex, wk]);
@@ -59,22 +58,26 @@ export function useExerciseHistory(exerciseId: string): HistoryView {
   if (!ex) return { status: 'notFound' };
 
   const repsOnly = ex.kind === 'REPS_ONLY';
-  // the one series that drives chart, header values and hints
-  const values = points.map(p => (repsOnly ? p.bestReps : metric === 'WEIGHT' ? p.maxWeightKg : p.estimatedMax));
-  const unit = repsOnly ? 'Wdh.' : 'kg';
-  const label = metricLabel(repsOnly, metric);
-  const hasChart = values.length >= 2;
-  const withoutProgress = sessionsWithoutProgress(values);
-  return {
-    status: 'ready', exercise: ex, repsOnly, metric, setMetric, metricLabel: label, unit, values,
-    dates: points.map(p => p.date),
+  const hasChart = points.length >= 2;
+  const make = (key: 'weight' | 'reps', heading: string, unit: string, label: string, values: number[]): HistorySeries => ({
+    key, heading, unit, values,
     latest: values.length ? values[values.length - 1] : null,
     best: values.length ? Math.max(...values) : null,
-    hasChart, withoutProgress,
-    stagnating: hasChart && withoutProgress >= STAGNATION_THRESHOLD,
-    newBest: hasChart && withoutProgress === 0,
     description: hasChart
       ? `Verlauf ${ex.name}, ${label}, ${values.length} Trainings, von ${formatValue(values[0])} bis ${formatValue(values[values.length - 1])} ${unit}`
       : '',
+  });
+  const reps = make('reps', 'Wiederholungen', 'Wdh.', repsOnly ? 'Wiederholungen' : 'Wiederholungen des schwersten Satzes',
+    points.map(p => (repsOnly ? p.bestReps : p.repsAtMaxWeight)));
+  const weight = repsOnly ? null : make('weight', 'Gewicht (kg)', 'kg', 'Gewicht', points.map(p => p.maxWeightKg));
+  const driving = (weight ?? reps).values;
+  const withoutProgress = sessionsWithoutProgress(driving);
+  return {
+    status: 'ready', exercise: ex, repsOnly,
+    series: weight ? [weight, reps] : [reps],
+    dates: points.map(p => p.date),
+    hasChart, withoutProgress,
+    stagnating: hasChart && withoutProgress >= STAGNATION_THRESHOLD,
+    newBest: hasChart && withoutProgress === 0,
   };
 }

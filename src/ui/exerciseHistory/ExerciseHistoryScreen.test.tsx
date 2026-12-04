@@ -44,97 +44,108 @@ async function show(exercises: Exercise[], workouts: Workout[], id = 'bench', pr
 }
 const text = (id: string) => screen.getByTestId(id).textContent
 const has = (id: string) => screen.queryByTestId(id) !== null
-const e1rmVsWeight = () => [session('bench', 1, 100, 3), session('bench', 2, 100, 6)] // e1rm 110 / 120, weight 100 / 100
 
 describe('ExerciseHistoryScreen', () => {
-  it('defaultMode_isEstimatedMax_andChipIsSelected', async () => {
-    await show([bench], e1rmVsWeight())
-    await screen.findByTestId('history_chart')
+  it('twoCharts_weightAndReps_withHeadings_andNoToggle', async () => {
+    await show([bench], [session('bench', 1, 100, 3), session('bench', 2, 100, 6)])
+    await screen.findByTestId('history_chart_weight')
     expect(text('history_title')).toBe('Bankdrücken')
     expect(text('history_group')).toBe('BRUST')
-    expect(text('history_values')).toBe('Letzter Wert: 120 kg · Bestwert: 120 kg')
-    expect(screen.getByTestId('metric_toggle_e1rm')).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('metric_toggle_weight')).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByTestId('metric_toggle_e1rm')).toHaveTextContent('Geschätztes Maximum')
-    expect(screen.getByRole('button', { name: 'Höchstes Gewicht' })).toBe(screen.getByTestId('metric_toggle_weight'))
-  })
-
-  it('toggleSwitchesSeries_toWeightOnly_andUpdatesSelectedState', async () => {
-    const user = userEvent.setup()
-    await show([bench], e1rmVsWeight())
-    await screen.findByTestId('history_chart')
-    await user.click(screen.getByTestId('metric_toggle_weight'))
-    expect(text('history_values')).toBe('Letzter Wert: 100 kg · Bestwert: 100 kg')
-    expect(screen.getByTestId('history_chart')).toHaveAttribute('aria-label', 'Verlauf Bankdrücken, Höchstes Gewicht, 2 Trainings, von 100 bis 100 kg')
-    expect(screen.getByTestId('metric_toggle_weight')).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByTestId('metric_toggle_e1rm')).toHaveAttribute('aria-pressed', 'false')
-    await user.click(screen.getByTestId('metric_toggle_e1rm'))
-    expect(text('history_values')).toBe('Letzter Wert: 120 kg · Bestwert: 120 kg')
-    expect(screen.getByTestId('metric_toggle_e1rm')).toHaveAttribute('aria-pressed', 'true')
-  })
-
-  it('repsOnlyExercise_hasNoToggle_andUsesReps', async () => {
-    await show([pullups], [session('pull', 1, null, 20), session('pull', 2, null, 25)], 'pull')
-    await screen.findByTestId('history_chart')
+    expect(screen.getByRole('heading', { name: 'Gewicht (kg)' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Wiederholungen' })).toBeInTheDocument()
+    expect(text('history_values_weight')).toBe('Letzter Wert: 100 kg · Bestwert: 100 kg')
+    expect(text('history_values_reps')).toBe('Letzter Wert: 6 Wdh. · Bestwert: 6 Wdh.')
+    expect(screen.getByTestId('history_chart_weight')).toHaveAttribute('aria-label', 'Verlauf Bankdrücken, Gewicht, 2 Trainings, von 100 bis 100 kg')
+    expect(screen.getByTestId('history_chart_reps')).toHaveAttribute('aria-label', 'Verlauf Bankdrücken, Wiederholungen des schwersten Satzes, 2 Trainings, von 3 bis 6 Wdh.')
     expect(has('metric_toggle_e1rm')).toBe(false)
     expect(has('metric_toggle_weight')).toBe(false)
-    expect(text('history_values')).toBe('Letzter Wert: 25 Wdh. · Bestwert: 25 Wdh.')
-    expect(screen.getByTestId('history_chart')).toHaveAttribute('aria-label', 'Verlauf Klimmzüge, Wiederholungen, 2 Trainings, von 20 bis 25 Wdh.')
+    expect(screen.queryByText(/Geschätztes Maximum/)).toBeNull()
+  })
+
+  it('weightEqualRepsRise_repsChartRises_weightChartFlat', async () => {
+    await show([bench], [session('bench', 1, 100, 3), session('bench', 2, 100, 5), session('bench', 3, 100, 8)])
+    const w = await screen.findByTestId('history_chart_weight')
+    const r = screen.getByTestId('history_chart_reps')
+    const ys = (svg: HTMLElement) => [...svg.querySelectorAll('circle')].map(c => Number(c.getAttribute('cy')))
+    expect(new Set(ys(w)).size).toBe(1)
+    const ry = ys(r)
+    expect(ry[0]).toBeGreaterThan(ry[1])
+    expect(ry[1]).toBeGreaterThan(ry[2])
+    expect(text('history_values_weight')).toBe('Letzter Wert: 100 kg · Bestwert: 100 kg')
+    expect(text('history_values_reps')).toBe('Letzter Wert: 8 Wdh. · Bestwert: 8 Wdh.')
+  })
+
+  it('repsChart_usesRepsOfHeaviestSet', async () => {
+    const s1 = session('bench', 1, 90, 3)
+    s1.sets.push({ id: 'x1', exerciseId: 'bench', weightKg: 60, reps: 15, done: true })
+    await show([bench], [s1, session('bench', 2, 90, 5)])
+    await screen.findByTestId('history_chart_reps')
+    expect(screen.getByTestId('history_chart_reps')).toHaveAttribute('aria-label', expect.stringContaining('von 3 bis 5 Wdh.'))
+  })
+
+  it('repsOnlyExercise_showsOnlyRepsChart', async () => {
+    await show([pullups], [session('pull', 1, null, 20), session('pull', 2, null, 25)], 'pull')
+    await screen.findByTestId('history_chart_reps')
+    expect(has('history_chart_weight')).toBe(false)
+    expect(has('history_values_weight')).toBe(false)
+    expect(screen.queryByRole('heading', { name: 'Gewicht (kg)' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Wiederholungen' })).toBeInTheDocument()
+    expect(text('history_values_reps')).toBe('Letzter Wert: 25 Wdh. · Bestwert: 25 Wdh.')
+    expect(screen.getByTestId('history_chart_reps')).toHaveAttribute('aria-label', 'Verlauf Klimmzüge, Wiederholungen, 2 Trainings, von 20 bis 25 Wdh.')
     expect(text('history_group')).toBe('RÜCKEN')
   })
 
-  it('selectedSeriesDrivesHints', async () => {
-    const user = userEvent.setup()
-    // weight stays 100 (stagnates 5 sessions), estimated max rises every session
+  it('hintsFollowWeightSeries_notReps', async () => {
+    // weight stays 100 (stagnates 5 sessions) while reps rise every session
     const ws = [3, 4, 5, 6, 7, 8].map((reps, i) => session('bench', i + 1, 100, reps))
     await show([bench], ws)
-    await screen.findByTestId('history_chart')
-    expect(text('history_best_hint')).toBe('Neuer Bestwert im letzten Training')
-    expect(has('history_stagnation_hint')).toBe(false)
-    await user.click(screen.getByTestId('metric_toggle_weight'))
+    await screen.findByTestId('history_chart_weight')
     expect(text('history_stagnation_hint')).toBe('Seit 5 Trainings kein Fortschritt')
     expect(has('history_best_hint')).toBe(false)
-    await user.click(screen.getByTestId('metric_toggle_e1rm'))
+  })
+
+  it('repsOnly_hintsFollowReps', async () => {
+    await show([pullups], [1, 2, 3].map(d => session('pull', d, null, 10 + d)), 'pull')
+    await screen.findByTestId('history_chart_reps')
     expect(text('history_best_hint')).toBe('Neuer Bestwert im letzten Training')
-    expect(has('history_stagnation_hint')).toBe(false)
   })
 
   it('stagnationHint_appearsFromFourSessionsWithoutProgress', async () => {
     await show([bench], benchSessions(100, 90, 90, 90, 90))
-    await screen.findByTestId('history_chart')
+    await screen.findByTestId('history_chart_weight')
     expect(text('history_stagnation_hint')).toBe('Seit 4 Trainings kein Fortschritt')
     expect(has('history_best_hint')).toBe(false)
   })
 
   it('stagnationHint_absentAtThreeSessions', async () => {
     await show([bench], benchSessions(100, 90, 90, 90))
-    await screen.findByTestId('history_chart')
+    await screen.findByTestId('history_chart_weight')
     expect(has('history_stagnation_hint')).toBe(false)
     expect(has('history_best_hint')).toBe(false)
   })
 
   it('newBestHint_whenLastSessionImproves', async () => {
     await show([bench], benchSessions(90, 95, 92.5, 97.5))
-    await screen.findByTestId('history_chart')
+    await screen.findByTestId('history_chart_weight')
     expect(text('history_best_hint')).toBe('Neuer Bestwert im letzten Training')
     expect(has('history_stagnation_hint')).toBe(false)
-    expect(text('history_values')).toBe('Letzter Wert: 97,5 kg · Bestwert: 97,5 kg')
+    expect(text('history_values_weight')).toBe('Letzter Wert: 97,5 kg · Bestwert: 97,5 kg')
   })
 
   it('lessThanTwoPoints_showsTooLittleData', async () => {
     await show([bench], benchSessions(90))
     await screen.findByTestId('history_too_little_data')
     expect(text('history_too_little_data')).toBe('Noch zu wenig Daten')
-    expect(has('history_chart')).toBe(false)
+    expect(has('history_chart_weight')).toBe(false)
     expect(has('history_stagnation_hint')).toBe(false)
     expect(has('history_best_hint')).toBe(false)
   })
 
   it('chartContentDescription_summarizesSeries', async () => {
     await show([bench], benchSessions(80, 82.5, 85, 90, 92.5))
-    const chart = await screen.findByTestId('history_chart')
+    const chart = await screen.findByTestId('history_chart_weight')
     expect(chart).toHaveAttribute('role', 'img')
-    expect(chart).toHaveAttribute('aria-label', 'Verlauf Bankdrücken, Geschätztes Maximum, 5 Trainings, von 80 bis 92,5 kg')
+    expect(chart).toHaveAttribute('aria-label', 'Verlauf Bankdrücken, Gewicht, 5 Trainings, von 80 bis 92,5 kg')
     expect(chart.querySelectorAll('circle')).toHaveLength(5)
     expect(chart.querySelectorAll('polyline')).toHaveLength(1)
     expect(chart.querySelectorAll('line.chart-grid')).toHaveLength(3)
@@ -143,19 +154,19 @@ describe('ExerciseHistoryScreen', () => {
 
   it('yLabels_areThreeNiceTicks', async () => {
     await show([bench], benchSessions(80, 92.5))
-    const chart = await screen.findByTestId('history_chart')
+    const chart = await screen.findByTestId('history_chart_weight')
     expect([...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent)).toEqual(['80', '85', '90'])
   })
 
   it('yLabels_repsOnly_niceIntegers_20to25', async () => {
     await show([pullups], [session('pull', 1, null, 20), session('pull', 2, null, 25)], 'pull')
-    const chart = await screen.findByTestId('history_chart')
+    const chart = await screen.findByTestId('history_chart_reps')
     expect([...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent)).toEqual(['20', '22', '24'])
   })
 
   it('yLabels_repsOnly_areIntegers', async () => {
     await show([pullups], [session('pull', 1, null, 3), session('pull', 2, null, 4)], 'pull')
-    const chart = await screen.findByTestId('history_chart')
+    const chart = await screen.findByTestId('history_chart_reps')
     const labels = [...chart.querySelectorAll('.chart-ylabel')].map(t => t.textContent!)
     expect(labels).toEqual(['2', '3', '4']) // 0,5 steps would be nicer but reps are whole numbers
   })
@@ -170,7 +181,7 @@ describe('ExerciseHistoryScreen', () => {
 
   it('archivedExercise_stillShowsHistory', async () => {
     await show([{ ...bench, archived: true }], benchSessions(80, 85))
-    await screen.findByTestId('history_chart')
+    await screen.findByTestId('history_chart_weight')
     expect(text('history_title')).toBe('Bankdrücken')
     expect(has('history_not_found')).toBe(false)
   })
@@ -184,25 +195,19 @@ describe('ExerciseHistoryScreen', () => {
 
   it('runningWorkoutSets_areIncludedLikeHomeRecords', async () => {
     await show([bench], [session('bench', 1, 80), session('bench', 2, 100, 1, false)])
-    await screen.findByTestId('history_chart')
-    expect(text('history_values')).toBe('Letzter Wert: 100 kg · Bestwert: 100 kg')
+    await screen.findByTestId('history_chart_weight')
+    expect(text('history_values_weight')).toBe('Letzter Wert: 100 kg · Bestwert: 100 kg')
   })
 
   it('valuesLine_formatsLatestAndBest', async () => {
     await show([bench], benchSessions(100, 92.5))
-    await screen.findByTestId('history_chart')
-    expect(text('history_values')).toBe('Letzter Wert: 92,5 kg · Bestwert: 100 kg')
-  })
-
-  it('valuesLine_roundsEstimatedMaxToOneDecimal', async () => {
-    await show([bench], [session('bench', 1, 80, 5), session('bench', 2, 82.5, 7)]) // 93.33 / 101.75
-    await screen.findByTestId('history_chart')
-    expect(text('history_values')).toBe('Letzter Wert: 101,8 kg · Bestwert: 101,8 kg')
+    await screen.findByTestId('history_chart_weight')
+    expect(text('history_values_weight')).toBe('Letzter Wert: 92,5 kg · Bestwert: 100 kg')
   })
 
   it('xLabels_firstAndLastDate', async () => {
     await show([bench], [session('bench', 3, 80), session('bench', 9, 85), session('bench', 21, 90)])
-    const chart = await screen.findByTestId('history_chart')
+    const chart = await screen.findByTestId('history_chart_weight')
     expect([...chart.querySelectorAll('.chart-xlabel')].map(t => t.textContent)).toEqual(['03.11.', '21.11.'])
   })
 
@@ -216,17 +221,17 @@ describe('ExerciseHistoryScreen', () => {
   it('loading_showsLadeText', async () => {
     await show([bench], benchSessions(80, 85))
     expect(screen.getByText('Lädt …')).toBeInTheDocument()
-    await screen.findByTestId('history_chart')
+    await screen.findByTestId('history_chart_weight')
     expect(screen.queryByText('Lädt …')).toBeNull()
   })
 
   it('liveUpdate_whenNewWorkoutSaved', async () => {
     const repo = await show([bench], benchSessions(80, 85))
-    await screen.findByTestId('history_chart')
-    expect(text('history_values')).toBe('Letzter Wert: 85 kg · Bestwert: 85 kg')
+    await screen.findByTestId('history_chart_weight')
+    expect(text('history_values_weight')).toBe('Letzter Wert: 85 kg · Bestwert: 85 kg')
     await repo.saveWorkout(session('bench', 10, 90))
-    await waitFor(() => expect(text('history_values')).toBe('Letzter Wert: 90 kg · Bestwert: 90 kg'))
-    expect(screen.getByTestId('history_chart')).toHaveAttribute('aria-label', expect.stringContaining('3 Trainings'))
+    await waitFor(() => expect(text('history_values_weight')).toBe('Letzter Wert: 90 kg · Bestwert: 90 kg'))
+    expect(screen.getByTestId('history_chart_weight')).toHaveAttribute('aria-label', expect.stringContaining('3 Trainings'))
   })
 
   it('chartColors_meetContrast', () => {
@@ -250,10 +255,6 @@ describe('ExerciseHistoryScreen', () => {
     expect(ratio(colorOf('.chart-point', 'fill'), bg)).toBeGreaterThanOrEqual(3)
     expect(ratio(colorOf('.chart-ylabel', 'fill'), bg)).toBeGreaterThanOrEqual(4.5)
     expect(ratio(colorOf('.chart-xlabel', 'fill'), bg)).toBeGreaterThanOrEqual(4.5)
-    const chipOn = rule('.hist-chip\\[aria-pressed=\'true\'\]')
-    expect(chipOn).toContain('var(--on-accent)')
-    expect(ratio(themeVar('--on-accent'), themeVar('--accent'))).toBeGreaterThanOrEqual(4.5)
-    expect(ratio(themeVar('--text'), bg)).toBeGreaterThanOrEqual(4.5) // unpressed chip: inherited text on --surface
     expect(Number(/\.chart-ylabel\s*\{[^}]*font-size:\s*([\d.]+)px/.exec(css)![1])).toBeGreaterThanOrEqual(12)
     const page = themeVar('--bg')
     expect(ratio(colorOf('.hist-hint-warn', 'color'), page)).toBeGreaterThanOrEqual(4.5)

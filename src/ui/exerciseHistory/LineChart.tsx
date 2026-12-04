@@ -13,15 +13,16 @@ export interface LineChartProps {
   dates: LocalDate[];
   description: string;
   integerOnly?: boolean;
+  testId?: string;
 }
 
-export function LineChart({ values, dates, description, integerOnly = false }: LineChartProps) {
+export function LineChart({ values, dates, description, integerOnly = false, testId = 'history_chart' }: LineChartProps) {
   const pts = chartCoordinates(values, W, H, PAD);
   const { lo, hi } = yAxisRange(values);
   const ticks = yAxisTicks(lo, hi, { integerOnly });
   const labelY = H - PAD.b + 16;
   return (
-    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={description} data-testid="history_chart">
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={description} data-testid={testId}>
       {ticks.map((t, i) => {
         const y = yPosition(t, lo, hi, H, PAD);
         return (
