@@ -79,7 +79,7 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
     <>
       <header className="workout-header">
         <button type="button" className="home-btn" data-testid="btn_home"
-          onClick={() => { commits.flush(); go(ROUTES.home); }}>Startseite</button>
+          onClick={() => { commits.flush(); go(ROUTES.home, { replace: true }); }}>Startseite</button>
         <h1>Training</h1>
         {state.elapsedStartedAt && (
           <span className="workout-elapsed" data-testid="elapsed">{formatElapsed(state.elapsedStartedAt, clock)}</span>

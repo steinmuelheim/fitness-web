@@ -310,6 +310,16 @@ describe('WorkoutScreen', () => {
     expect(w.sets).toHaveLength(1)
   })
 
+  it('home_replacesWorkoutEntry_backDoesNotReturnToWorkout', async () => {
+    const user = userEvent.setup()
+    await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.click(screen.getByTestId('btn_home'))
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    await user.click(screen.getByTestId('nav_back'))
+    expect(screen.getByTestId('loc')).toHaveTextContent(/^\/$/) // the workout entry was replaced, not kept below Home
+    expect(screen.queryByTestId('btn_home')).toBeNull()
+  })
+
   it('finishDisabledWhileLoading', async () => {
     const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
     vi.spyOn(repo, 'runningOrCreate').mockReturnValue(new Promise(() => undefined))

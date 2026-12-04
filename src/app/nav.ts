@@ -38,10 +38,11 @@ export function useGuardedNavigate() {
     pendingPop.current = false;
   }, [key]);
 
-  const go = useCallback((path: string) => {
+  /** `replace: true` swaps the current history entry (Back does not return to the screen being left). */
+  const go = useCallback((path: string, opts?: { replace?: boolean }) => {
     if (pendingGo.current === path || pathRef.current === path) return;
     pendingGo.current = path;
-    navigate(path);
+    navigate(path, opts?.replace ? { replace: true } : undefined);
   }, [navigate]);
 
   const popIfCurrent = useCallback((path: string) => {

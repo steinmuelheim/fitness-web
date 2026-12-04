@@ -53,6 +53,14 @@ describe('nav', () => {
     expect(t.path()).toBe('/')
   })
 
+  it('go_replace_dropsCurrentEntryAndKeepsDoubleTapGuard', () => {
+    const t = setup(['/uebungen', '/training'], 1)
+    act(() => { t.nav().go(ROUTES.home, { replace: true }); t.nav().go(ROUTES.home, { replace: true }) })
+    expect(t.path()).toBe('/')
+    act(() => { t.nav().popIfCurrent(ROUTES.home) })
+    expect(t.path()).toBe('/uebungen') // Back skips the replaced /training entry
+  })
+
   it('popIfCurrent_doesNotPopWhenRouteChanged', () => {
     const t = setup(['/', '/training', '/trainings'], 2)
     act(() => { t.nav().popIfCurrent('/training') })
