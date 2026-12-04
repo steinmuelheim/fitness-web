@@ -183,26 +183,55 @@ describe('WorkoutScreen', () => {
     } finally { delete (navigator as { vibrate?: unknown }).vibrate }
   })
 
-  it('focusingPrefilledField_selectsAllText_typingOverwrites_secondTapKeepsCaret', async () => {
+  it('focusByPointer_selectsAll_clickReselectsAfterIosClearsIt_laterTapKeepsCaret_typingOverwrites', async () => {
     const user = userEvent.setup()
     await showReady({ workouts: [running([set('s1', 'bench', 82.5, 5, false)])] })
     const w = input('weight_s1')
+    fireEvent.pointerDown(w)
     act(() => { w.focus() })
-    await waitFor(() => { expect(w.selectionStart).toBe(0); expect(w.selectionEnd).toBe(w.value.length) })
-    expect(w.value).toBe('82,5')
-    fireEvent.click(w) // the tap that focused the field: still fully selected
-    expect(w.selectionEnd).toBe(4)
-    w.setSelectionRange(1, 1) // user places the caret
+    await waitFor(() => { expect(w.selectionStart).toBe(0); expect(w.selectionEnd).toBe(4) })
+    w.setSelectionRange(4, 4) // iOS Safari turns the selection into a caret after focus
+    fireEvent.click(w) // the click of the tap that focused the field selects again, however late it arrives
+    expect([w.selectionStart, w.selectionEnd]).toEqual([0, 4])
+    fireEvent.pointerDown(w) // second tap into the focused field positions the caret
+    w.setSelectionRange(1, 1)
     fireEvent.click(w)
     await new Promise(r => setTimeout(r, 20))
     expect([w.selectionStart, w.selectionEnd]).toEqual([1, 1])
-    w.setSelectionRange(0, 4)
-    await user.keyboard('9')
+    w.blur(); act(() => { w.focus() }) // new focus session selects again
+    await waitFor(() => expect([w.selectionStart, w.selectionEnd]).toEqual([0, 4]))
+    await user.keyboard('9') // overwrites the prefill, no manual selection needed
     expect(w.value).toBe('9')
     const r = input('reps_s1')
     await user.click(r)
     await user.keyboard('8')
     expect(r.value).toBe('8')
+  })
+
+  it('recordLine_followsTicksLive', async () => {
+    const user = userEvent.setup()
+    const hist = workout('old', '2026-11-05', [set('a', 'bench', 80, 5)], true)
+    await showReady({ workouts: [hist, running([set('s1', 'bench', 85, 5, false)])] })
+    expect(screen.getByTestId('record_bench')).toHaveTextContent('Rekord: 80 kg × 5')
+    await user.click(screen.getByTestId('done_s1'))
+    expect(screen.getByTestId('record_bench')).toHaveTextContent('Rekord: 85 kg × 5')
+    await user.click(screen.getByTestId('done_s1'))
+    expect(screen.getByTestId('record_bench')).toHaveTextContent('Rekord: 80 kg × 5')
+  })
+
+  it('celebration_doesNotReplayWhenCardRemounts', async () => {
+    const user = userEvent.setup()
+    const hist = workout('old', '2026-11-05', [set('a', 'bench', 80, 5)], true)
+    await showReady({ workouts: [hist, running([set('s1', 'bench', 85, 5, false)])] })
+    await user.click(screen.getByTestId('done_s1'))
+    expect(screen.getByTestId('record_celebration')).toBeInTheDocument()
+    await user.click(screen.getByTestId('btn_remove_exercise_bench'))
+    await user.click(screen.getByTestId('btn_remove_confirm'))
+    expect(screen.queryByTestId('exercise_card_bench')).toBeNull()
+    await user.click(screen.getByTestId('btn_add_exercise'))
+    await user.click(screen.getByTestId('pick_bench'))
+    expect(screen.getByTestId('exercise_card_bench')).toBeInTheDocument()
+    expect(screen.queryByTestId('record_celebration')).toBeNull()
   })
 
   it('tickRejected_showsSnackbar', async () => {

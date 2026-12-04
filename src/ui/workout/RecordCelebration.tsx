@@ -14,7 +14,7 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Overlay of an exercise card (absolutely positioned, pointer-events none, no layout impact). A new `seq` restarts it;
- * it hides itself after CELEBRATION_MS. The live region is always mounted so screen readers announce the text.
+ * it hides itself after CELEBRATION_MS. Purely visual (aria-hidden): the record snackbar already announces the record.
  * With reduced motion only the text is shown.
  */
 export function RecordCelebration({ celebration, durationMs = CELEBRATION_MS }: { celebration: Celebration | null; durationMs?: number }) {
@@ -31,7 +31,7 @@ export function RecordCelebration({ celebration, durationMs = CELEBRATION_MS }: 
   const show = celebration !== null && visibleSeq === celebration.seq;
   const still = show && prefersReducedMotion();
   return (
-    <div className="record-celebration" aria-live="polite" aria-atomic="true" data-testid="record_celebration_live">
+    <div className="record-celebration" aria-hidden="true" data-testid="record_celebration_live">
       {show && (
         <div key={celebration.seq} className="celebration-body" data-testid="record_celebration">
           {!still && (

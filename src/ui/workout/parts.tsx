@@ -35,11 +35,14 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
   const [blurTick, setBlurTick] = useState(0);
   const focused = useRef(false);
   const dirty = useRef(false);
-  // First focus of a focus session selects the whole text (typing overwrites the prefill); later taps place the caret.
-  const freshFocus = useRef(false);
-  const freshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const selectAll = (el: HTMLInputElement) => { try { el.select(); } catch { /* not selectable */ } };
-  useEffect(() => () => { if (freshTimer.current !== null) clearTimeout(freshTimer.current); }, []);
+  // Select the whole text when a pointer interaction focuses the field (iOS deselects after focus, hence the
+  // re-select on that click); taps into an already focused field place the caret. Keyboard focus selects once.
+  const pointerFocus = useRef(false);
+  const selectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectAll = (el: HTMLInputElement) => {
+    try { el.setSelectionRange(0, el.value.length); } catch { try { el.select(); } catch { /* not selectable */ } }
+  };
+  useEffect(() => () => { if (selectTimer.current !== null) clearTimeout(selectTimer.current); }, []);
   const latest = useRef({ text, parse, onValue });
   latest.current = { text, parse, onValue };
   const commits = useContext(InputCommitContext);
@@ -66,18 +69,17 @@ function NumberField({ testId, label, placeholder, inputMode, value, done, accep
       onFocus={e => {
         focused.current = true;
         const el = e.currentTarget;
-        freshFocus.current = true;
-        if (freshTimer.current !== null) clearTimeout(freshTimer.current);
-        freshTimer.current = setTimeout(() => { freshFocus.current = false; }, 400);
-        setTimeout(() => { if (focused.current) selectAll(el); }, 0); // iOS applies its own caret after focus
+        if (selectTimer.current !== null) clearTimeout(selectTimer.current);
+        selectTimer.current = setTimeout(() => { selectTimer.current = null; if (focused.current) selectAll(el); }, 0); // iOS applies its own caret after focus
         if (typeof e.target.scrollIntoView === 'function') e.target.scrollIntoView({ block: 'center' });
       }}
-      onClick={e => { // iOS Safari deselects after focus: re-select once, for the tap that focused the field
-        if (!freshFocus.current) return;
-        freshFocus.current = false;
+      onPointerDown={e => { pointerFocus.current = document.activeElement !== e.currentTarget; }}
+      onClick={e => {
+        if (!pointerFocus.current) return;
+        pointerFocus.current = false;
         selectAll(e.currentTarget);
       }}
-      onBlur={() => { freshFocus.current = false; commit(); focused.current = false; setBlurTick(t => t + 1); }}
+      onBlur={() => { pointerFocus.current = false; commit(); focused.current = false; setBlurTick(t => t + 1); }}
       onKeyDown={e => { if (e.key === 'Enter') commit(); }}
       onChange={e => {
         const t = e.target.value;
@@ -127,6 +129,9 @@ export function ExerciseCard({ exerciseId, exercise, sets, record, celebration =
   onToggleSet: (setId: string) => void; onDeleteSet: (setId: string) => void;
 }) {
   const kind = exercise?.kind;
+  // A celebration that is already present when the card mounts (exercise removed and re-added) was played before.
+  const mountSeq = useRef(celebration?.seq ?? null);
+  const live = celebration !== null && celebration.seq !== mountSeq.current ? celebration : null;
   const line = record === null ? 'Noch kein Rekord'
     : kind === 'REPS_ONLY' ? `Rekord: ${record.reps} Wdh.` : `Rekord: ${formatWeight(record.weightKg)} kg × ${record.reps}`;
   return (
@@ -140,7 +145,7 @@ export function ExerciseCard({ exerciseId, exercise, sets, record, celebration =
         </div>
         <button type="button" className="text-btn" data-testid={`btn_remove_exercise_${exerciseId}`} onClick={onRemove}>Entfernen</button>
       </div>
-      <RecordCelebration celebration={celebration} />
+      <RecordCelebration celebration={live} />
       <p className="record-line" data-testid={`record_${exerciseId}`}>{line}</p>
       {sets.map((s, i) => (
         <SetRow key={s.id} index={i + 1} set={s} kind={kind}

@@ -11,11 +11,11 @@ describe('RecordCelebration', () => {
   beforeEach(() => { vi.useFakeTimers(); mockMotion(false) })
   afterEach(() => { vi.useRealTimers(); delete (window as { matchMedia?: unknown }).matchMedia })
 
-  it('null_rendersOnlyEmptyPoliteLiveRegion', () => {
-    render(<RecordCelebration celebration={null} />)
-    const live = screen.getByTestId('record_celebration_live')
-    expect(live).toHaveAttribute('aria-live', 'polite')
+  it('null_rendersOnlyEmptyHiddenContainer_textIsAriaHidden', () => {
+    const { unmount } = render(<RecordCelebration celebration={null} />)
+    expect(screen.getByTestId('record_celebration_live')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.queryByTestId('record_celebration')).toBeNull()
+    unmount()
   })
 
   it('shows text and particles, then disappears after 2s', () => {
