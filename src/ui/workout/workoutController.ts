@@ -72,6 +72,8 @@ const sameSet = (a: LoggedSet, b: LoggedSet) =>
   a.id === b.id && a.exerciseId === b.exerciseId && a.weightKg === b.weightKg && a.reps === b.reps && a.done === b.done;
 
 type Listener<T> = (v: T) => void;
+export interface RecordCelebration { exerciseId: string; text: string }
+
 function emitter<T>() {
   const ls = new Set<Listener<T>>();
   return {
@@ -172,6 +174,7 @@ export class WorkoutController {
   private listeners = new Set<() => void>();
   private readonly recordHint = emitter<string>();
   private readonly tickRejected = emitter<string>();
+  private readonly celebration = emitter<RecordCelebration>();
   private recordsCache: { history: Workout[]; key: string; value: Record<string, WeightBest | null> } | null = null;
   private state: WorkoutState;
 
@@ -179,6 +182,8 @@ export class WorkoutController {
     /** "Neuer Rekord: Bankdrücken 85 kg × 5" when a ticked set is a record. */
     onRecordHint: (cb: (message: string) => void): (() => void) => this.recordHint.on(cb),
     /** "Gewicht und Wdh. eingeben" / "Wdh. eingeben" when a set cannot be ticked yet. */
+    /** Live mode only: a ticked set is a record -> `{ exerciseId, text: '80 kg × 6' | '25 Wdh.' }`. */
+    onRecordCelebration: (cb: (c: RecordCelebration) => void): (() => void) => this.celebration.on(cb),
     onTickRejected: (cb: (message: string) => void): (() => void) => this.tickRejected.on(cb),
   };
 
@@ -529,29 +534,36 @@ export class WorkoutController {
     const s = w.sets[index];
     const ex = this.exerciseMap.get(s.exerciseId);
     let hint: string | null = null;
+    let cele: RecordCelebration | null = null;
     if (!s.done) {
       if (!canTick(s, ex?.kind)) {
         this.tickRejected.emit(ex?.kind === 'WEIGHT_REPS' ? 'Gewicht und Wdh. eingeben' : 'Wdh. eingeben');
         return;
       }
-      if (ex && this.historyLoaded) hint = this.recordMessage(ex, w, { ...s, done: true });
+      if (ex && this.historyLoaded) {
+        const what = this.recordWhat(ex, w, { ...s, done: true });
+        if (what !== null) {
+          hint = `Neuer Rekord: ${ex.name} ${what}`;
+          if (this.mode === 'live') cele = { exerciseId: ex.id, text: what };
+        }
+      }
     }
     const sets = [...w.sets];
     sets[index] = { ...s, done: !s.done };
     this.change({ ...w, sets });
     if (hint !== null) this.recordHint.emit(hint);
+    if (cele !== null) this.celebration.emit(cele);
   }
 
-  private recordMessage(ex: Exercise, w: Workout, candidate: LoggedSet): string | null {
+  private recordWhat(ex: Exercise, w: Workout, candidate: LoggedSet): string | null {
     const earlier = [
       ...this.comparable().flatMap(x => x.sets),
       ...w.sets.filter(s => s.id !== candidate.id),
     ].filter(s => s.done && s.exerciseId === ex.id);
     if (!isRecord(ex, earlier, candidate)) return null;
-    const what = ex.kind === 'REPS_ONLY'
+    return ex.kind === 'REPS_ONLY'
       ? `${candidate.reps} Wdh.`
       : `${formatWeight(candidate.weightKg ?? 0)} kg × ${candidate.reps}`;
-    return `Neuer Rekord: ${ex.name} ${what}`;
   }
 
   /** Deletes the set; undoDeleteSet() restores it (up to 10 deletions). */

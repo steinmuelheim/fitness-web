@@ -374,6 +374,38 @@ describe('live mode', () => {
     expect(h.record).toEqual([]);
   });
 
+  it('recordCelebration_emittedOnRecordTickOnly', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('old', '2026-11-05', [set('o1', 'bench', 80, 5), set('o2', 'dips', null, 10)]));
+    const c = await ready();
+    const got: { exerciseId: string; text: string }[] = [];
+    c.events.onRecordCelebration(x => got.push(x));
+    c.addExercise('bench'); c.addExercise('dips');
+    const s = setsOf(c, 'bench')[0].id;
+    c.updateSet(s, { weightKg: 85, reps: 6 });
+    expect(got).toEqual([]); // editing does not celebrate
+    c.toggleDone(s);
+    const d = setsOf(c, 'dips')[0].id;
+    c.updateSet(d, { reps: 12 });
+    c.toggleDone(d);
+    expect(got).toEqual([{ exerciseId: 'bench', text: '85 kg × 6' }, { exerciseId: 'dips', text: '12 Wdh.' }]);
+    c.toggleDone(s); // untick
+    c.updateSet(s, { reps: 7 });
+    expect(got).toHaveLength(2);
+  });
+
+  it('recordCelebration_notOnFirstEverSet', async () => {
+    await withExercises();
+    const c = await ready();
+    const got: unknown[] = [];
+    c.events.onRecordCelebration(x => got.push(x));
+    c.addExercise('bench');
+    const s = setsOf(c, 'bench')[0].id;
+    c.updateSet(s, { weightKg: 100, reps: 8 });
+    c.toggleDone(s);
+    expect(got).toEqual([]);
+  });
+
   it('firstSetOfNewExercise_emitsNoHint', async () => {
     await withExercises();
     const c = await ready();

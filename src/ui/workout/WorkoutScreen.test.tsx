@@ -166,6 +166,23 @@ describe('WorkoutScreen', () => {
     await waitFor(async () => expect((await stored(repo))!.sets[0].done).toBe(false))
   })
 
+  it('ticking_record_showsCelebrationAndVibrates_untickDoesNot', async () => {
+    const user = userEvent.setup()
+    const vibrate = vi.fn()
+    Object.defineProperty(navigator, 'vibrate', { value: vibrate, configurable: true })
+    try {
+      const hist = workout('old', '2026-11-05', [set('a', 'bench', 80, 5)], true)
+      await showReady({ workouts: [hist, running([set('s1', 'bench', 85, 5, false), set('s2', 'bench', 60, 5, false)])] })
+      await user.click(screen.getByTestId('done_s2')) // no record
+      expect(screen.queryByTestId('record_celebration')).toBeNull()
+      expect(vibrate).not.toHaveBeenCalled()
+      await user.click(screen.getByTestId('done_s1'))
+      expect(screen.getByTestId('record_celebration')).toHaveTextContent('Neuer Rekord!85 kg × 5')
+      expect(vibrate).toHaveBeenCalledWith([60, 40, 120])
+      expect(screen.getAllByTestId('record_celebration')).toHaveLength(1)
+    } finally { delete (navigator as { vibrate?: unknown }).vibrate }
+  })
+
   it('tickRejected_showsSnackbar', async () => {
     const user = userEvent.setup()
     const repo = await showReady({ workouts: [running([set('s1', 'bench', null, 0, false), set('d1', 'dips', null, 0, false)])] })

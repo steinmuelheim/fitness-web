@@ -4,6 +4,7 @@ import { formatWeight } from '../../domain/dates';
 import type { WeightBest } from '../../domain/records';
 import { GROUP_META, type Exercise, type ExerciseKind, type LoggedSet } from '../../domain/model';
 import { acceptRepsText, acceptWeightText, parseReps, parseWeight } from './prefill';
+import { RecordCelebration, type Celebration } from './RecordCelebration';
 import './workout.css';
 
 export { ConfirmDialog, AddExerciseDialog, Modal } from './dialogs';
@@ -104,8 +105,8 @@ export function SetRow({ index, set, kind, onUpdate, onToggle, onDelete }: {
 }
 
 /** One exercise with its sets. `exercise` null = unknown exercise id (shown as "Unbekannte Übung"). */
-export function ExerciseCard({ exerciseId, exercise, sets, record, onAddSet, onRemove, onUpdateSet, onToggleSet, onDeleteSet }: {
-  exerciseId: string; exercise: Exercise | null; sets: LoggedSet[]; record: WeightBest | null;
+export function ExerciseCard({ exerciseId, exercise, sets, record, celebration = null, onAddSet, onRemove, onUpdateSet, onToggleSet, onDeleteSet }: {
+  exerciseId: string; exercise: Exercise | null; sets: LoggedSet[]; record: WeightBest | null; celebration?: Celebration | null;
   onAddSet: () => void; onRemove: () => void;
   onUpdateSet: (setId: string, patch: { weightKg?: number | null; reps?: number }) => void;
   onToggleSet: (setId: string) => void; onDeleteSet: (setId: string) => void;
@@ -124,6 +125,7 @@ export function ExerciseCard({ exerciseId, exercise, sets, record, onAddSet, onR
         </div>
         <button type="button" className="text-btn" data-testid={`btn_remove_exercise_${exerciseId}`} onClick={onRemove}>Entfernen</button>
       </div>
+      <RecordCelebration celebration={celebration} />
       <p className="record-line" data-testid={`record_${exerciseId}`}>{line}</p>
       {sets.map((s, i) => (
         <SetRow key={s.id} index={i + 1} set={s} kind={kind}

@@ -3,6 +3,7 @@ import { registerFlush } from '../../app/flushRegistry';
 import type { ExerciseKind, MuscleGroup } from '../../domain/model';
 import { AddExerciseDialog, SnackbarHost, useSnackbar } from './parts';
 import { ExerciseList } from './ExerciseList';
+import type { Celebration } from './RecordCelebration';
 import { InputCommitContext, type InputCommits } from './inputCommits';
 import type { WorkoutController, WorkoutState } from './workoutController';
 import './workout.css';
@@ -29,11 +30,17 @@ export interface WorkoutEditorShellProps {
 export function WorkoutEditorShell({ commits, state, controller, header, footer, snackbarMs = 6000, nowMs = Date.now }: WorkoutEditorShellProps) {
   const snack = useSnackbar(snackbarMs);
   const [picker, setPicker] = useState(false);
+  const [celebrations, setCelebrations] = useState<Record<string, Celebration>>({});
+  const celebrationSeq = useRef(0);
 
   useEffect(() => {
     if (!controller) return;
     const off = [
       controller.events.onRecordHint(m => snack.show({ message: m })),
+      controller.events.onRecordCelebration(c => {
+        setCelebrations(prev => ({ ...prev, [c.exerciseId]: { seq: ++celebrationSeq.current, text: c.text } }));
+        if (typeof navigator !== 'undefined') navigator.vibrate?.([60, 40, 120]);
+      }),
       controller.events.onTickRejected(m => snack.show({ message: m })),
     ];
     return () => off.forEach(f => f());
@@ -81,7 +88,7 @@ export function WorkoutEditorShell({ commits, state, controller, header, footer,
         {header}
         {workout && (
           <>
-            <ExerciseList state={state} controller={controller} onDeleteSet={onDeleteSet} />
+            <ExerciseList state={state} controller={controller} onDeleteSet={onDeleteSet} celebrations={celebrations} />
             <button type="button" data-testid="btn_add_exercise" disabled={state.status !== 'ready'} onClick={() => setPicker(true)}>+ Übung hinzufügen</button>
           </>
         )}

@@ -25,7 +25,7 @@
 .banner-warn { background: var(--wk-warn-bg); color: var(--wk-warn-text); }
 .banner-error { background: var(--wk-error-bg); color: var(--wk-error-text); }
 
-.exercise-card { background: var(--surface); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.exercise-card { position: relative; background: var(--surface); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .exercise-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .exercise-titles { min-width: 0; }
 .exercise-group { display: block; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
