@@ -85,7 +85,7 @@ describe('workout.css', () => {
       [w('--wk-snack-text'), w('--wk-snack-bg')],
       [w('--wk-snack-action'), w('--wk-snack-bg')],
       [t('--text-muted'), w('--wk-input-bg')],  // dimmed (undone) values
-      [t('--text-muted'), t('--surface')],      // group label, last-time line, done glyph
+      [t('--text-muted'), t('--surface')],      // group label, record-line line, done glyph
       [t('--text'), w('--wk-input-bg')],
       [t('--accent'), t('--surface')],          // text buttons
       ['#ffb4b4', t('--surface')],              // danger button in dialogs

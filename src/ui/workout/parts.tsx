@@ -124,7 +124,7 @@ export function ExerciseCard({ exerciseId, exercise, sets, record, onAddSet, onR
         </div>
         <button type="button" className="text-btn" data-testid={`btn_remove_exercise_${exerciseId}`} onClick={onRemove}>Entfernen</button>
       </div>
-      <p className="last-time" data-testid={`record_${exerciseId}`}>{line}</p>
+      <p className="record-line" data-testid={`record_${exerciseId}`}>{line}</p>
       {sets.map((s, i) => (
         <SetRow key={s.id} index={i + 1} set={s} kind={kind}
           onUpdate={p => onUpdateSet(s.id, p)} onToggle={() => onToggleSet(s.id)} onDelete={() => onDeleteSet(s.id)} />

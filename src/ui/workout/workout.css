@@ -30,7 +30,7 @@
 .exercise-titles { min-width: 0; }
 .exercise-group { display: block; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); }
 .exercise-name { font-size: 1.1rem; margin: 0; overflow-wrap: anywhere; }
-.last-time { margin: 0; font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.record-line { margin: 0; font-size: 0.9rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .text-btn { background: transparent; border-color: transparent; color: var(--accent); padding: 0 12px; }
 .add-set { align-self: flex-start; }
 
