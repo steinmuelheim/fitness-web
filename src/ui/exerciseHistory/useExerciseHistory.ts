@@ -34,12 +34,11 @@ export type HistoryView =
   | {
       status: 'ready';
       exercise: Exercise;
-      repsOnly: boolean;
       /** Weight (and reps of the heaviest set) per session; REPS_ONLY: only the reps series. */
       series: HistorySeries[];
       dates: LocalDate[];
       hasChart: boolean;
-      /** Hints follow the weight series (REPS_ONLY: reps). */
+      /** Progress = weight rose, or equal weight and more reps (REPS_ONLY: more reps). */
       withoutProgress: number;
       stagnating: boolean;
       newBest: boolean;
@@ -70,10 +69,9 @@ export function useExerciseHistory(exerciseId: string): HistoryView {
   const reps = make('reps', 'Wiederholungen', 'Wdh.', repsOnly ? 'Wiederholungen' : 'Wiederholungen des schwersten Satzes',
     points.map(p => (repsOnly ? p.bestReps : p.repsAtMaxWeight)));
   const weight = repsOnly ? null : make('weight', 'Gewicht (kg)', 'kg', 'Gewicht', points.map(p => p.maxWeightKg));
-  const driving = (weight ?? reps).values;
-  const withoutProgress = sessionsWithoutProgress(driving);
+  const withoutProgress = sessionsWithoutProgress(points);
   return {
-    status: 'ready', exercise: ex, repsOnly,
+    status: 'ready', exercise: ex,
     series: weight ? [weight, reps] : [reps],
     dates: points.map(p => p.date),
     hasChart, withoutProgress,

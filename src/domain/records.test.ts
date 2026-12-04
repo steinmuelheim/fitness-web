@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Exercise, LoggedSet, Workout } from './model';
-import { bestsByWeight, estimatedMax, isRecord, sessionPoints, sessionsWithoutProgress } from './records';
+import { beatsBest, bestsByWeight, isRecord, sessionPoints, sessionsWithoutProgress } from './records';
 
 const T = '2026-01-01T00:00:00.000Z';
 const bench: Exercise = { id: 'bench', name: 'Bankdrücken', group: 'CHEST', kind: 'WEIGHT_REPS', archived: false, updatedAt: T };
@@ -90,9 +90,8 @@ describe('sessionPoints', () => {
     expect(pts.map((p) => p.date)).toEqual(['2026-01-01', '2026-01-08']);
     expect(pts[1].maxWeightKg).toBe(80);
     expect(pts[1].bestReps).toBe(10);
-    expect(pts[1].estimatedMax).toBeCloseTo(Math.max(estimatedMax(80, 5), estimatedMax(60, 10)), 9);
     const ro = sessionPoints(pullups, [workout('2026-01-01', [set(null, 9, true, 'pu')])]);
-    expect(ro).toEqual([{ date: '2026-01-01', maxWeightKg: 0, estimatedMax: 9, bestReps: 9, repsAtMaxWeight: 9 }]);
+    expect(ro).toEqual([{ date: '2026-01-01', maxWeightKg: 0, bestReps: 9, repsAtMaxWeight: 9 }]);
   });
   it('repsAtMaxWeight: reps of the heaviest set, ties -> more reps', () => {
     const w = workout('2026-01-01', [set(80, 5), set(80, 7), set(60, 15), set(null, 30)]);
@@ -112,23 +111,38 @@ describe('sessionPoints', () => {
     const [p] = sessionPoints(bench, [mixed]);
     expect(p.maxWeightKg).toBe(82.5);
     expect(p.bestReps).toBe(4);
-    expect(p.estimatedMax).toBeCloseTo(82.5 * (1 + 4 / 30), 9);
   });
 });
 
-describe('estimatedMax', () => {
-  it('epley', () => {
-    expect(estimatedMax(80, 5)).toBeCloseTo(80 * (1 + 5 / 30), 9);
-    expect(estimatedMax(100, 1)).toBe(100);
-    expect(estimatedMax(82.5, 1)).toBe(82.5);
-  });
-});
-
+const pt = (maxWeightKg: number, repsAtMaxWeight: number) => ({ maxWeightKg, repsAtMaxWeight });
 describe('sessionsWithoutProgress', () => {
-  it('counts trailing values without a new maximum', () => {
-    expect(sessionsWithoutProgress([100, 102, 102, 101, 100, 99])).toBe(4);
-    expect(sessionsWithoutProgress([100, 105])).toBe(0);
+  it('counts trailing sessions without higher weight or more reps at equal weight', () => {
+    expect(sessionsWithoutProgress([pt(100, 5), pt(102, 5), pt(102, 5), pt(101, 9), pt(100, 9), pt(99, 9)])).toBe(4);
+    expect(sessionsWithoutProgress([pt(100, 5), pt(105, 1)])).toBe(0);
     expect(sessionsWithoutProgress([])).toBe(0);
-    expect(sessionsWithoutProgress([100])).toBe(0);
+    expect(sessionsWithoutProgress([pt(100, 5)])).toBe(0);
+  });
+  it('more reps at the same weight is progress', () => {
+    expect(sessionsWithoutProgress([3, 4, 5, 6, 7, 8].map(r => pt(100, r)))).toBe(0);
+    expect(sessionsWithoutProgress([pt(100, 8), pt(100, 8), pt(100, 7)])).toBe(2);
+  });
+  it('reps only (weight 0)', () => {
+    expect(sessionsWithoutProgress([pt(0, 10), pt(0, 12), pt(0, 11)])).toBe(1);
+  });
+});
+
+describe('beatsBest', () => {
+  const best = { weightKg: 100, reps: 5, date: '2026-01-01' };
+  it('weight kinds: heavier or equal weight with more reps', () => {
+    expect(beatsBest(bench, set(105, 1), best)).toBe(true);
+    expect(beatsBest(bench, set(100, 6), best)).toBe(true);
+    expect(beatsBest(bench, set(100, 5), best)).toBe(false);
+    expect(beatsBest(bench, set(60, 10), best)).toBe(false);
+    expect(beatsBest(bench, set(null, 10), best)).toBe(false);
+  });
+  it('reps only and no best', () => {
+    expect(beatsBest(pullups, set(null, 11, true, 'pu'), { weightKg: 0, reps: 10, date: 'x' })).toBe(true);
+    expect(beatsBest(pullups, set(null, 10, true, 'pu'), { weightKg: 0, reps: 10, date: 'x' })).toBe(false);
+    expect(beatsBest(bench, set(100, 5), null)).toBe(false);
   });
 });

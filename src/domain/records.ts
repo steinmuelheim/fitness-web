@@ -1,12 +1,7 @@
 import type { Exercise, LocalDate, LoggedSet, Workout } from './model';
 
-/** Epley estimate of the one-rep max; a single rep is exactly the weight. */
-export function estimatedMax(weightKg: number, reps: number): number {
-  return reps === 1 ? weightKg : weightKg * (1 + reps / 30);
-}
-
 export interface WeightBest { weightKg: number; reps: number; date: LocalDate }
-export interface SessionPoint { date: LocalDate; maxWeightKg: number; estimatedMax: number; bestReps: number;
+export interface SessionPoint { date: LocalDate; maxWeightKg: number; bestReps: number;
   /** Reps of the heaviest set of the session (ties: more reps); REPS_ONLY: the best reps. */
   repsAtMaxWeight: number }
 
@@ -48,7 +43,7 @@ export function isRecord(ex: Exercise, earlierSets: LoggedSet[], candidate: Logg
  * One point per workout with at least one done set of the exercise, oldest first.
  * For WEIGHT_REPS, sets without a weight are skipped (deliberate improvement over the Kotlin
  * original, which treated a null weight as 0); a workout with only such sets yields no point.
- * For REPS_ONLY, maxWeightKg is 0 and estimatedMax is the best reps as a number.
+ * For REPS_ONLY, maxWeightKg is 0 and repsAtMaxWeight is the best reps.
  */
 export function sessionPoints(ex: Exercise, workouts: Workout[]): SessionPoint[] {
   const repsOnly = ex.kind === 'REPS_ONLY';
@@ -61,7 +56,6 @@ export function sessionPoints(ex: Exercise, workouts: Workout[]): SessionPoint[]
     points.push({
       date: w.date,
       maxWeightKg,
-      estimatedMax: Math.max(...sets.map((s) => (repsOnly ? s.reps : estimatedMax(s.weightKg as number, s.reps)))),
       bestReps,
       repsAtMaxWeight: repsOnly ? bestReps : Math.max(...sets.filter((s) => s.weightKg === maxWeightKg).map((s) => s.reps)),
     });
@@ -69,13 +63,28 @@ export function sessionPoints(ex: Exercise, workouts: Workout[]): SessionPoint[]
   return points;
 }
 
-/** Number of trailing values since the running maximum was last strictly exceeded. */
-export function sessionsWithoutProgress(values: number[]): number {
-  if (values.length < 2) return 0;
-  let max = values[0];
+/**
+ * Number of trailing sessions since the last one that made progress. A session is progress when its heaviest weight
+ * rose, or the weight is equal to the best so far and the reps at that weight rose (REPS_ONLY: weight is always 0).
+ */
+export function sessionsWithoutProgress(points: Pick<SessionPoint, 'maxWeightKg' | 'repsAtMaxWeight'>[]): number {
+  if (points.length < 2) return 0;
+  let best = points[0];
   let lastIdx = 0;
-  for (let i = 1; i < values.length; i++) {
-    if (values[i] > max) { max = values[i]; lastIdx = i; }
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i];
+    if (p.maxWeightKg > best.maxWeightKg || (p.maxWeightKg === best.maxWeightKg && p.repsAtMaxWeight > best.repsAtMaxWeight)) {
+      best = p; lastIdx = i;
+    }
   }
-  return values.length - 1 - lastIdx;
+  return points.length - 1 - lastIdx;
+}
+
+/** True when `candidate` beats `best` in the heaviest-set ordering (weight, then reps; REPS_ONLY: reps). False without a best. */
+export function beatsBest(ex: Exercise, candidate: LoggedSet, best: WeightBest | null): boolean {
+  if (best === null) return false;
+  if (ex.kind === 'REPS_ONLY') return candidate.reps > best.reps;
+  const w = candidate.weightKg;
+  if (w === null) return false;
+  return w > best.weightKg || (w === best.weightKg && candidate.reps > best.reps);
 }

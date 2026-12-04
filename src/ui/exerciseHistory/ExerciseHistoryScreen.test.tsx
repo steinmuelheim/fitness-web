@@ -95,13 +95,20 @@ describe('ExerciseHistoryScreen', () => {
     expect(text('history_group')).toBe('RÜCKEN')
   })
 
-  it('hintsFollowWeightSeries_notReps', async () => {
-    // weight stays 100 (stagnates 5 sessions) while reps rise every session
+  it('hints_repsRiseAtEqualWeight_countsAsProgress', async () => {
+    // weight stays 100 while reps rise every session: progress in the reps series
     const ws = [3, 4, 5, 6, 7, 8].map((reps, i) => session('bench', i + 1, 100, reps))
     await show([bench], ws)
     await screen.findByTestId('history_chart_weight')
-    expect(text('history_stagnation_hint')).toBe('Seit 5 Trainings kein Fortschritt')
-    expect(has('history_best_hint')).toBe(false)
+    expect(has('history_stagnation_hint')).toBe(false)
+    expect(text('history_best_hint')).toBe('Neuer Bestwert im letzten Training')
+  })
+
+  it('hints_sameWeightSameReps_stagnates', async () => {
+    const ws = [8, 8, 8, 8, 8].map((reps, i) => session('bench', i + 1, 100, reps))
+    await show([bench], ws)
+    await screen.findByTestId('history_chart_weight')
+    expect(text('history_stagnation_hint')).toBe('Seit 4 Trainings kein Fortschritt')
   })
 
   it('repsOnly_hintsFollowReps', async () => {
