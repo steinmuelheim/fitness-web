@@ -235,10 +235,15 @@ describe('live mode', () => {
     await repo.saveWorkout(finished('w3', '2026-11-10', [set('d', 'dips', null, 20), set('d2', 'dips', null, 25)]));
     const c = await ready();
     c.addExercise('bench'); c.addExercise('dips'); c.addExercise('squat');
-    // the running workout's own sets never count
-    c.updateSet(setsOf(c, 'bench')[0].id, { weightKg: 120, reps: 1 }); c.toggleDone(setsOf(c, 'bench')[0].id);
-    const r = c.getState().records;
+    let r = c.getState().records;
     expect(r.bench).toMatchObject({ weightKg: 80, reps: 6 });
+    // done sets of the running workout count (live), undone ones do not
+    const b0 = setsOf(c, 'bench')[0].id;
+    c.updateSet(b0, { weightKg: 120, reps: 1 });
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 80, reps: 6 });
+    c.toggleDone(b0);
+    r = c.getState().records;
+    expect(r.bench).toMatchObject({ weightKg: 120, reps: 1 });
     expect(r.dips).toMatchObject({ reps: 25 });
     expect(r.squat).toBeNull();
     expect(r.nothing).toBeUndefined();
@@ -392,6 +397,62 @@ describe('live mode', () => {
     c.toggleDone(s); // untick
     c.updateSet(s, { reps: 7 });
     expect(got).toHaveLength(2);
+  });
+
+  it('recordCelebration_onlyWhenBeatingTheShownRecord', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('old', '2026-11-05', [set('o1', 'bench', 100, 5), set('o2', 'bench', 60, 8)]));
+    const c = await ready();
+    const got: { text: string }[] = [];
+    c.events.onRecordCelebration(x => got.push(x));
+    const h = hints(c);
+    c.addExercise('bench');
+    const s1 = setsOf(c, 'bench')[0].id;
+    c.updateSet(s1, { weightKg: 60, reps: 10 });
+    c.toggleDone(s1); // record hint (more reps at 60) but the card shows 100 x 5
+    expect(h.record).toHaveLength(1);
+    expect(got).toEqual([]);
+    c.addSet('bench');
+    const s2 = setsOf(c, 'bench')[1].id;
+    c.updateSet(s2, { weightKg: 105, reps: 1 });
+    c.toggleDone(s2);
+    expect(got.map(x => x.text)).toEqual(['105 kg × 1']);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 105, reps: 1 }); // live record line
+    c.addSet('bench');
+    const s3 = setsOf(c, 'bench')[2].id;
+    c.updateSet(s3, { weightKg: 105, reps: 1 });
+    c.toggleDone(s3); // equal to the shown record
+    expect(got).toHaveLength(1);
+    c.toggleDone(s2); // untick lowers the record again
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 105, reps: 1 }); // s3 still done
+    c.toggleDone(s3);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 100, reps: 5 });
+  });
+
+  it('recordCelebration_100x6_beatsEqualWeight', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('old', '2026-11-05', [set('o1', 'bench', 100, 5)]));
+    const c = await ready();
+    const got: { text: string }[] = [];
+    c.events.onRecordCelebration(x => got.push(x));
+    c.addExercise('bench');
+    const s = setsOf(c, 'bench')[0].id;
+    c.updateSet(s, { weightKg: 100, reps: 6 });
+    c.toggleDone(s);
+    expect(got.map(x => x.text)).toEqual(['100 kg × 6']);
+  });
+
+  it('deletingDoneSet_lowersLiveRecord', async () => {
+    await withExercises();
+    await repo.saveWorkout(finished('old', '2026-11-05', [set('o1', 'bench', 80, 5)]));
+    const c = await ready();
+    c.addExercise('bench');
+    const s = setsOf(c, 'bench')[0].id;
+    c.updateSet(s, { weightKg: 85, reps: 5 });
+    c.toggleDone(s);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 85 });
+    c.deleteSet(s);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 80 });
   });
 
   it('recordCelebration_notOnFirstEverSet', async () => {

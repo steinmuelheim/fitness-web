@@ -1,6 +1,6 @@
 import { formatWeight, todayLocal } from '../../domain/dates';
 import type { Exercise, ExerciseKind, IsoInstant, LocalDate, LoggedSet, MuscleGroup, Workout } from '../../domain/model';
-import { bestsByWeight, isRecord, type WeightBest } from '../../domain/records';
+import { beatsBest, bestsByWeight, isRecord, type WeightBest } from '../../domain/records';
 import type { FitnessRepository, OwnWriteResult } from '../../data/repository';
 import { checkName, displayName, NAME_ERROR_TEXT, type NameError } from '../settings/exerciseRules';
 import { lastTimeSets, prefill } from './prefill';
@@ -384,14 +384,15 @@ export class WorkoutController {
   private recordsMap(): Record<string, WeightBest | null> {
     const w = this.workout;
     if (!w) return {};
-    const key = JSON.stringify([w.id, w.date, w.startedAt, w.exerciseOrder, [...this.exerciseMap.values()].map(e => [e.id, e.kind])]);
+    const key = JSON.stringify([w.id, w.date, w.startedAt, w.exerciseOrder, [...this.exerciseMap.values()].map(e => [e.id, e.kind]),
+      w.sets.filter(x => x.done).map(x => [x.exerciseId, x.weightKg, x.reps])]);
     const c = this.recordsCache;
     if (c && c.history === this.history && c.key === key) return c.value;
     const value: Record<string, WeightBest | null> = {};
     const finished = this.comparable().filter(x => x.finishedAt !== null && x.finishedAt !== undefined);
     for (const id of w.exerciseOrder) {
       const ex = this.exerciseMap.get(id) ?? ({ id, kind: 'WEIGHT_REPS' } as Exercise);
-      value[id] = bestsByWeight(ex, finished)[0] ?? null;
+      value[id] = bestsByWeight(ex, [...finished, w])[0] ?? null; // earlier finished workouts + done sets of this one
     }
     this.recordsCache = { history: this.history, key, value };
     return value;
@@ -541,10 +542,12 @@ export class WorkoutController {
         return;
       }
       if (ex && this.historyLoaded) {
-        const what = this.recordWhat(ex, w, { ...s, done: true });
+        const candidate = { ...s, done: true };
+        const what = this.recordWhat(ex, w, candidate);
         if (what !== null) {
           hint = `Neuer Rekord: ${ex.name} ${what}`;
-          if (this.mode === 'live') cele = { exerciseId: ex.id, text: what };
+          // only a set that beats the record shown on the card (before this tick) is celebrated
+          if (this.mode === 'live' && beatsBest(ex, candidate, this.recordsMap()[ex.id] ?? null)) cele = { exerciseId: ex.id, text: what };
         }
       }
     }
