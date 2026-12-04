@@ -1,6 +1,6 @@
 import { formatWeight, todayLocal } from '../../domain/dates';
 import type { Exercise, ExerciseKind, IsoInstant, LocalDate, LoggedSet, MuscleGroup, Workout } from '../../domain/model';
-import { isRecord } from '../../domain/records';
+import { bestsByWeight, isRecord, type WeightBest } from '../../domain/records';
 import type { FitnessRepository, OwnWriteResult } from '../../data/repository';
 import { checkName, displayName, NAME_ERROR_TEXT, type NameError } from '../settings/exerciseRules';
 import { lastTimeSets, prefill } from './prefill';
@@ -15,8 +15,11 @@ export interface WorkoutState {
   workout: Workout | null;
   /** All known exercises incl. archived ones; ids in exerciseOrder may be missing (unknown exercise). */
   exercises: Map<string, Exercise>;
-  /** "Last time" done sets per exercise id of the workout (edit mode: only workouts before this one). */
-  lastTime: Record<string, LoggedSet[]>;
+  /**
+   * Record per exercise id of the workout: heaviest done set of earlier FINISHED workouts (most reps at equal weight;
+   * REPS_ONLY: best reps with weightKg 0), null when there is none. Edit mode: only workouts before this one.
+   */
+  records: Record<string, WeightBest | null>;
   historyLoaded: boolean;
   /** Live mode: the running workout's start date when it is older than today. */
   staleSince: LocalDate | null;
@@ -169,7 +172,7 @@ export class WorkoutController {
   private listeners = new Set<() => void>();
   private readonly recordHint = emitter<string>();
   private readonly tickRejected = emitter<string>();
-  private lastTimeCache: { history: Workout[]; key: string; value: Record<string, LoggedSet[]> } | null = null;
+  private recordsCache: { history: Workout[]; key: string; value: Record<string, WeightBest | null> } | null = null;
   private state: WorkoutState;
 
   readonly events = {
@@ -224,7 +227,7 @@ export class WorkoutController {
       mode: this.mode,
       workout: w,
       exercises: this.exerciseMap,
-      lastTime: this.lastTimeMap(),
+      records: this.recordsMap(),
       historyLoaded: this.historyLoaded,
       staleSince: this.staleSince(),
       elapsedStartedAt: this.mode === 'live' && w ? w.startedAt : null,
@@ -373,16 +376,19 @@ export class WorkoutController {
     return lastTimeSets(exerciseId, this.comparable());
   }
 
-  private lastTimeMap(): Record<string, LoggedSet[]> {
+  private recordsMap(): Record<string, WeightBest | null> {
     const w = this.workout;
     if (!w) return {};
-    const key = JSON.stringify([w.id, w.date, w.startedAt, w.exerciseOrder]);
-    const c = this.lastTimeCache;
+    const key = JSON.stringify([w.id, w.date, w.startedAt, w.exerciseOrder, [...this.exerciseMap.values()].map(e => [e.id, e.kind])]);
+    const c = this.recordsCache;
     if (c && c.history === this.history && c.key === key) return c.value;
-    const value: Record<string, LoggedSet[]> = {};
-    const comparable = this.comparable();
-    for (const id of w.exerciseOrder) value[id] = lastTimeSets(id, comparable);
-    this.lastTimeCache = { history: this.history, key, value };
+    const value: Record<string, WeightBest | null> = {};
+    const finished = this.comparable().filter(x => x.finishedAt !== null && x.finishedAt !== undefined);
+    for (const id of w.exerciseOrder) {
+      const ex = this.exerciseMap.get(id) ?? ({ id, kind: 'WEIGHT_REPS' } as Exercise);
+      value[id] = bestsByWeight(ex, finished)[0] ?? null;
+    }
+    this.recordsCache = { history: this.history, key, value };
     return value;
   }
 
@@ -393,7 +399,7 @@ export class WorkoutController {
   private newSet(w: Workout, exerciseId: string): LoggedSet {
     const own = w.sets.filter(s => s.exerciseId === exerciseId);
     const last = this.lastTimeFor(exerciseId);
-    const p = prefill(own.at(-1) ?? null, last[own.length] ?? last.at(-1) ?? null);
+    const p = prefill(last[own.length] ?? last.at(-1) ?? null, own.at(-1) ?? null);
     return {
       id: this.newId(), exerciseId,
       weightKg: this.kindOf(exerciseId) === 'REPS_ONLY' ? null : p.weightKg,
@@ -478,7 +484,7 @@ export class WorkoutController {
     return 'removed';
   }
 
-  /** Adds a prefilled undone set: previous set of this workout, else last time's set at that index, else its last. */
+  /** Adds a prefilled undone set: last time's set at that index (else its last), else the previous set of this workout. */
   addSet(exerciseId: string): void {
     const w = this.open();
     if (!w || !w.exerciseOrder.includes(exerciseId)) return;

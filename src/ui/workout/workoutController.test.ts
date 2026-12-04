@@ -55,6 +55,7 @@ const make = (o: MakeOpts = {}) => {
   return c;
 };
 const ready = async (o: MakeOpts = {}) => { const c = make(o); await c.init(); return c; };
+const squat: Exercise = { ...bench, id: 'squat', name: 'Kniebeuge' };
 const withExercises = async () => { await repo.saveExercise(bench); await repo.saveExercise(dips); await repo.saveExercise(old); };
 const running = async () => repo.runningWorkout();
 const stored = async (id: string) => (await repo.workoutsNow()).find(w => w.id === id);
@@ -187,18 +188,19 @@ describe('live mode', () => {
     expect((await running())!.exerciseOrder).toEqual([]);
   });
 
-  it('addSet_prefillsFromSessionThenLastTime', async () => {
-    await withExercises();
+  it('addSet_prefillsFromLastTimeThenSession', async () => {
+    await withExercises(); await repo.saveExercise(squat);
     await repo.saveWorkout(finished('old', '2026-11-05', [set('o1', 'bench', 80, 5), set('o2', 'bench', 82.5, 4)]));
     const c = await ready();
     c.addExercise('bench'); c.addSet('bench'); c.addSet('bench');
     let sets = setsOf(c, 'bench');
-    expect(sets.map(s => [s.weightKg, s.reps])).toEqual([[80, 5], [80, 5], [80, 5]]);
+    // same index of last time, beyond it the last set of last time
+    expect(sets.map(s => [s.weightKg, s.reps])).toEqual([[80, 5], [82.5, 4], [82.5, 4]]);
     c.updateSet(sets[2].id, { weightKg: 90, reps: 3 });
-    c.addSet('bench');
+    c.addSet('bench'); // last time wins over the previous set of this session
     sets = setsOf(c, 'bench');
-    expect([sets[3].weightKg, sets[3].reps]).toEqual([90, 3]);
-    // without a session set the same index of last time is used, then the last one
+    expect([sets[3].weightKg, sets[3].reps]).toEqual([82.5, 4]);
+    // without last time: previous session set, else empty
     c.addExercise('dips');
     expect(setsOf(c, 'dips')[0]).toMatchObject({ weightKg: null, reps: 0 });
     c.removeExercise('bench');
@@ -207,6 +209,12 @@ describe('live mode', () => {
     c.deleteSet(setsOf(c, 'bench')[0].id);
     c.addSet('bench');
     expect(setsOf(c, 'bench').map(s => [s.weightKg, s.reps])).toEqual([[80, 5]]);
+    // no last time at all: previous set of this session
+    c.addExercise('squat');
+    const sq = setsOf(c, 'squat')[0];
+    c.updateSet(sq.id, { weightKg: 100, reps: 3 });
+    c.addSet('squat');
+    expect(setsOf(c, 'squat')[1]).toMatchObject({ weightKg: 100, reps: 3 });
   });
 
   it('addSet_prefillUsesSameIndexOfLastTime_thenLastSet', async () => {
@@ -216,20 +224,24 @@ describe('live mode', () => {
     c.addExercise('dips');
     const first = setsOf(c, 'dips')[0];
     expect([first.weightKg, first.reps]).toEqual([null, 20]);
-    c.addSet('dips'); // previous session set wins over last time index 1
-    expect(setsOf(c, 'dips')[1]).toMatchObject({ weightKg: null, reps: 20 });
+    c.addSet('dips'); // last time index 1
+    expect(setsOf(c, 'dips')[1]).toMatchObject({ weightKg: null, reps: 15 });
   });
 
-  it('lastTime_usesMostRecentFinishedWorkoutWithDoneSets', async () => {
-    await withExercises();
-    await repo.saveWorkout(finished('w1', '2026-11-01', [set('a', 'bench', 70, 8)]));
-    await repo.saveWorkout(finished('w2', '2026-11-08', [set('b', 'bench', 80, 5), set('c', 'bench', 80, 4, false)]));
-    await repo.saveWorkout(finished('w3', '2026-11-10', [set('d', 'dips', null, 20)]));
+  it('records_heaviestDoneSetOfFinishedWorkouts_tieMostReps', async () => {
+    await withExercises(); await repo.saveExercise(squat);
+    await repo.saveWorkout(finished('w1', '2026-11-01', [set('a', 'bench', 70, 8), set('a2', 'bench', 80, 4)]));
+    await repo.saveWorkout(finished('w2', '2026-11-08', [set('b', 'bench', 80, 6), set('c', 'bench', 100, 4, false)]));
+    await repo.saveWorkout(finished('w3', '2026-11-10', [set('d', 'dips', null, 20), set('d2', 'dips', null, 25)]));
     const c = await ready();
-    c.addExercise('bench'); c.addExercise('dips');
-    expect(c.getState().lastTime.bench.map(s => s.id)).toEqual(['b']);
-    expect(c.getState().lastTime.dips.map(s => s.id)).toEqual(['d']);
-    expect(c.getState().lastTime.nothing).toBeUndefined();
+    c.addExercise('bench'); c.addExercise('dips'); c.addExercise('squat');
+    // the running workout's own sets never count
+    c.updateSet(setsOf(c, 'bench')[0].id, { weightKg: 120, reps: 1 }); c.toggleDone(setsOf(c, 'bench')[0].id);
+    const r = c.getState().records;
+    expect(r.bench).toMatchObject({ weightKg: 80, reps: 6 });
+    expect(r.dips).toMatchObject({ reps: 25 });
+    expect(r.squat).toBeNull();
+    expect(r.nothing).toBeUndefined();
   });
 
   it('tickingSetWithoutWeight_isIgnored', async () => {
@@ -768,7 +780,7 @@ describe('live mode', () => {
     expect(c.getState().status).toBe('ready');
     expect(w(c).finishedAt).toBeNull();
     c.addExercise('bench'); c.addExercise('dips');
-    expect(c.getState().lastTime.bench).toEqual([set('a', 'bench', 80, 5)]);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 80, reps: 5 });
     const id = setsOf(c, 'bench')[0].id;
     c.updateSet(id, { weightKg: 80, reps: 5 }); c.toggleDone(id);
     const wid = w(c).id;
@@ -1222,14 +1234,14 @@ describe('edit mode', () => {
     await repo.saveWorkout(finished('after', '2026-11-08', [set('z', 'bench', 150, 5)]));
     const c = await ready({ workoutId: 'w' });
     const h = hints(c);
-    expect(c.getState().lastTime.bench.map(s => s.id)).toEqual(['x']);
+    expect(c.getState().records.bench).toMatchObject({ weightKg: 70, reps: 5 });
     c.updateSet('a', { weightKg: 75 });
     c.toggleDone('a');
     expect(h.record).toEqual(['Neuer Rekord: Bankdrücken 75 kg × 5']);
     c.addSet('bench');
-    expect(setsOf(c, 'bench')[1]).toMatchObject({ weightKg: 75, reps: 5, done: false });
+    expect(setsOf(c, 'bench')[1]).toMatchObject({ weightKg: 70, reps: 5, done: false });
     c.addExercise('dips');
-    expect(c.getState().lastTime.dips).toEqual([]);
+    expect(c.getState().records.dips).toBeNull();
   });
 
   it('edit_leave_dropsUndoneAndEmpty_keepsTimestamps', async () => {
@@ -1312,7 +1324,7 @@ describe('edit mode', () => {
     const c = await ready({ workoutId: 'w' });
     const h = hints(c);
     expect(c.getState().exercises.has('ghost')).toBe(false);
-    expect(Object.keys(c.getState().lastTime).sort()).toEqual(['bench', 'ghost', 'ghost2']);
+    expect(Object.keys(c.getState().records).sort()).toEqual(['bench', 'ghost', 'ghost2']);
     c.toggleDone('g1'); // untick works
     c.toggleDone('g1'); // tick works (reps > 0; kind unknown)
     expect(h.rejected).toEqual([]);

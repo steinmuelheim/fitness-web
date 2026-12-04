@@ -413,7 +413,7 @@ describe('WorkoutDetailScreen', () => {
         wk('w2', '2026-11-05', [set('l1', 'bench', 200, 5)]),
       ],
     })
-    expect(screen.getByTestId('last_time_bench')).toHaveTextContent('Letztes Mal: 60 kg × 5')
+    expect(screen.getByTestId('record_bench')).toHaveTextContent('Rekord: 60 kg × 5')
     await user.click(screen.getByTestId('done_s2')) // 50: no record against 60 (the later 200 does not count)
     await idle()
     expect(screen.queryByText(/Neuer Rekord/)).toBeNull()

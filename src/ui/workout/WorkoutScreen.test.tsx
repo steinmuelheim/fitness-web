@@ -81,15 +81,16 @@ describe('WorkoutScreen', () => {
     expect(within(card).getByLabelText('Wiederholungen, Satz 1')).toBe(screen.getByTestId('reps_s1'))
   })
 
-  it('lastTimeLine_showsDoneSetsOnly', async () => {
+  it('recordLine_showsHeaviestDoneSetOfEarlierWorkouts', async () => {
     const hist = workout('old', '2026-11-05', [
       set('a', 'bench', 80, 5), set('b', 'bench', 80, 5), set('c', 'bench', 82.5, 4), set('d', 'bench', 90, 1, false),
       set('e', 'dips', null, 25), set('f', 'dips', null, 22), set('g', 'dips', null, 20),
     ], true)
     await showReady({ workouts: [hist, running([], '2026-11-12', ['bench', 'dips', 'squat'])] })
-    expect(screen.getByTestId('last_time_bench')).toHaveTextContent('Letztes Mal: 80 kg × 5 · 80 × 5 · 82,5 × 4')
-    expect(screen.getByTestId('last_time_dips')).toHaveTextContent('Letztes Mal: 25 · 22 · 20 Wdh.')
-    expect(screen.getByTestId('last_time_squat')).toHaveTextContent('Noch kein Training')
+    expect(screen.getByTestId('record_bench')).toHaveTextContent('Rekord: 82,5 kg × 4')
+    expect(screen.getByTestId('record_dips')).toHaveTextContent('Rekord: 25 Wdh.')
+    expect(screen.getByTestId('record_squat')).toHaveTextContent('Noch kein Rekord')
+    expect(screen.queryByText(/Letztes Mal/)).toBeNull()
   })
 
   it('addExerciseViaPicker_addsCardWithPrefilledFirstSet', async () => {

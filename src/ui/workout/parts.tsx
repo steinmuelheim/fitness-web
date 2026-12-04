@@ -1,8 +1,9 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { InputCommitContext } from './inputCommits';
 import { formatWeight } from '../../domain/dates';
+import type { WeightBest } from '../../domain/records';
 import { GROUP_META, type Exercise, type ExerciseKind, type LoggedSet } from '../../domain/model';
-import { acceptRepsText, acceptWeightText, lastTimeLine, parseReps, parseWeight } from './prefill';
+import { acceptRepsText, acceptWeightText, parseReps, parseWeight } from './prefill';
 import './workout.css';
 
 export { ConfirmDialog, AddExerciseDialog, Modal } from './dialogs';
@@ -103,14 +104,15 @@ export function SetRow({ index, set, kind, onUpdate, onToggle, onDelete }: {
 }
 
 /** One exercise with its sets. `exercise` null = unknown exercise id (shown as "Unbekannte Übung"). */
-export function ExerciseCard({ exerciseId, exercise, sets, lastTime, onAddSet, onRemove, onUpdateSet, onToggleSet, onDeleteSet }: {
-  exerciseId: string; exercise: Exercise | null; sets: LoggedSet[]; lastTime: LoggedSet[];
+export function ExerciseCard({ exerciseId, exercise, sets, record, onAddSet, onRemove, onUpdateSet, onToggleSet, onDeleteSet }: {
+  exerciseId: string; exercise: Exercise | null; sets: LoggedSet[]; record: WeightBest | null;
   onAddSet: () => void; onRemove: () => void;
   onUpdateSet: (setId: string, patch: { weightKg?: number | null; reps?: number }) => void;
   onToggleSet: (setId: string) => void; onDeleteSet: (setId: string) => void;
 }) {
   const kind = exercise?.kind;
-  const line = lastTime.length === 0 ? 'Noch kein Training' : `Letztes Mal: ${lastTimeLine(lastTime, kind ?? 'WEIGHT_REPS')}`;
+  const line = record === null ? 'Noch kein Rekord'
+    : kind === 'REPS_ONLY' ? `Rekord: ${record.reps} Wdh.` : `Rekord: ${formatWeight(record.weightKg)} kg × ${record.reps}`;
   return (
     <section className="exercise-card" data-testid={`exercise_card_${exerciseId}`} aria-labelledby={`ex_name_${exerciseId}`}>
       <div className="exercise-head">
@@ -122,7 +124,7 @@ export function ExerciseCard({ exerciseId, exercise, sets, lastTime, onAddSet, o
         </div>
         <button type="button" className="text-btn" data-testid={`btn_remove_exercise_${exerciseId}`} onClick={onRemove}>Entfernen</button>
       </div>
-      <p className="last-time" data-testid={`last_time_${exerciseId}`}>{line}</p>
+      <p className="last-time" data-testid={`record_${exerciseId}`}>{line}</p>
       {sets.map((s, i) => (
         <SetRow key={s.id} index={i + 1} set={s} kind={kind}
           onUpdate={p => onUpdateSet(s.id, p)} onToggle={() => onToggleSet(s.id)} onDelete={() => onDeleteSet(s.id)} />

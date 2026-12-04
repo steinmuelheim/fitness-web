@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LoggedSet, Workout } from '../../domain/model';
 import {
-  acceptRepsText, acceptWeightText, lastTimeLine, lastTimeSets, parseReps, parseWeight, prefill,
+  acceptRepsText, acceptWeightText, lastTimeSets, parseReps, parseWeight, prefill,
 } from './prefill';
 
 const set = (id: string, ex: string, w: number | null, reps: number, done = true): LoggedSet =>
@@ -13,13 +13,12 @@ const wo = (id: string, date: string, startedAt: string, sets: LoggedSet[], fini
 });
 
 describe('prefill', () => {
-  it('prefill_prefersPreviousSetInSession', () => {
-    expect(prefill(set('a', 'b', 82.5, 4), set('b', 'b', 80, 5))).toEqual({ weightKg: 82.5, reps: 4 });
-    expect(prefill(set('c', 'b', 80, 5, false), null)).toEqual({ weightKg: 80, reps: 5 });
+  it('prefill_prefersLastTimeOverPreviousSetInSession', () => {
+    expect(prefill(set('b', 'b', 80, 5), set('a', 'b', 82.5, 4))).toEqual({ weightKg: 80, reps: 5 });
   });
 
-  it('prefill_fallsBackToLastTime', () => {
-    expect(prefill(null, set('b', 'b', 80, 5))).toEqual({ weightKg: 80, reps: 5 });
+  it('prefill_fallsBackToPreviousSetInSession_thenEmpty', () => {
+    expect(prefill(null, set('c', 'b', 80, 5, false))).toEqual({ weightKg: 80, reps: 5 });
     expect(prefill(null, null)).toEqual({ weightKg: null, reps: 0 });
   });
 
@@ -48,28 +47,6 @@ describe('prefill', () => {
     ];
     expect(lastTimeSets('bench', ws, { date: '2026-11-08', startedAt: T(10) }).map(s => s.id)).toEqual(['b']);
     expect(lastTimeSets('bench', ws, { date: '2026-11-01', startedAt: T(10) })).toEqual([]);
-  });
-
-  it('lastTimeLine_formats', () => {
-    const sets = [set('a', 'b', 80, 5), set('b', 'b', 80, 5), set('c', 'b', 82.5, 4)];
-    expect(lastTimeLine(sets, 'WEIGHT_REPS')).toBe('80 kg × 5 · 80 × 5 · 82,5 × 4');
-    expect(lastTimeLine([set('x', 'd', null, 25), set('y', 'd', null, 22), set('z', 'd', null, 20)], 'REPS_ONLY'))
-      .toBe('25 · 22 · 20 Wdh.');
-    expect(lastTimeLine([], 'WEIGHT_REPS')).toBe('Noch kein Training');
-    expect(lastTimeLine([], 'REPS_ONLY')).toBe('Noch kein Training');
-    expect(lastTimeLine([set('n', 'b', null, 5)], 'WEIGHT_REPS')).toBe('– kg × 5');
-  });
-
-  it('lastTimeLine_showsDoneSetsOnly', () => {
-    const ws = [
-      wo('old', '2026-11-05', T(10), [
-        set('a', 'bench', 80, 5), set('b', 'bench', 80, 5), set('c', 'bench', 82.5, 4), set('d', 'bench', 90, 1, false),
-        set('e', 'dips', null, 25), set('f', 'dips', null, 22), set('g', 'dips', null, 20),
-      ]),
-      wo('run', '2026-11-12', T(10), [], false),
-    ];
-    expect(lastTimeLine(lastTimeSets('bench', ws), 'WEIGHT_REPS')).toBe('80 kg × 5 · 80 × 5 · 82,5 × 4');
-    expect(lastTimeLine(lastTimeSets('dips', ws), 'REPS_ONLY')).toBe('25 · 22 · 20 Wdh.');
   });
 
   it('acceptWeightText_rules', () => {

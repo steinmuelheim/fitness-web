@@ -28,7 +28,7 @@ export function ExerciseList({ state, controller, onDeleteSet }: {
         const exercise = state.exercises.get(id) ?? null;
         return (
           <ExerciseCard key={id} exerciseId={id} exercise={exercise}
-            sets={workout.sets.filter(s => s.exerciseId === id)} lastTime={state.lastTime[id] ?? []}
+            sets={workout.sets.filter(s => s.exerciseId === id)} record={state.records[id] ?? null}
             onAddSet={() => { flush(); controller.addSet(id); }}
             onRemove={() => { flush(); if (controller.removeExercise(id) === 'needsConfirmation') setConfirm(id); }}
             onUpdateSet={(setId, patch) => controller.updateSet(setId, patch)}

@@ -25,7 +25,7 @@ export interface UseWorkoutControllerOptions {
 }
 
 const LOADING: WorkoutState = {
-  status: 'loading', mode: 'live', workout: null, exercises: new Map(), lastTime: {}, historyLoaded: false,
+  status: 'loading', mode: 'live', workout: null, exercises: new Map(), records: {}, historyLoaded: false,
   staleSince: null, elapsedStartedAt: null, canUndo: false, saveError: null, closedReason: null,
 };
 const noopSubscribe = () => () => undefined;

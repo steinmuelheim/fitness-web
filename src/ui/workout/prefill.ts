@@ -1,9 +1,8 @@
-import { formatWeight } from '../../domain/dates';
-import type { ExerciseKind, IsoInstant, LocalDate, LoggedSet, Workout } from '../../domain/model';
+import type { IsoInstant, LocalDate, LoggedSet, Workout } from '../../domain/model';
 
-/** Initial values of a new set: previous set of this session, else the given set from last time, else empty. */
-export function prefill(previousSetInSession: LoggedSet | null, lastTimeSet: LoggedSet | null): { weightKg: number | null; reps: number } {
-  const src = previousSetInSession ?? lastTimeSet;
+/** Initial values of a new set: the given set from last time, else the previous set of this session, else empty. */
+export function prefill(lastTimeSet: LoggedSet | null, previousSetInSession: LoggedSet | null): { weightKg: number | null; reps: number } {
+  const src = lastTimeSet ?? previousSetInSession;
   return src ? { weightKg: src.weightKg, reps: src.reps } : { weightKg: null, reps: 0 };
 }
 
@@ -31,18 +30,6 @@ export function lastTimeSets(
     if (best === null || isLater(w, best)) best = w;
   }
   return best ? best.sets.filter(s => s.done && s.exerciseId === exerciseId) : [];
-}
-
-/** '80 kg × 5 · 80 × 5 · 82,5 × 4' (unit only on the first set), '25 · 22 · 20 Wdh.' or 'Noch kein Training'. */
-export function lastTimeLine(sets: LoggedSet[], kind: ExerciseKind): string {
-  if (sets.length === 0) return 'Noch kein Training';
-  if (kind === 'REPS_ONLY') return `${sets.map(s => s.reps).join(' · ')} Wdh.`;
-  return sets
-    .map((s, i) => {
-      const w = s.weightKg === null ? '–' : formatWeight(s.weightKg);
-      return i === 0 ? `${w} kg × ${s.reps}` : `${w} × ${s.reps}`;
-    })
-    .join(' · ');
 }
 
 const WEIGHT_PATTERN = /^\d{1,4}([.,]\d{0,2})?$/;
