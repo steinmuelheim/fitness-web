@@ -42,7 +42,7 @@
 }
 .set-input.dim { color: var(--text-muted); }
 .set-actions { display: flex; gap: 12px; flex: none; }
-.set-done, .set-delete, .workout-actions button, .text-btn, .snackbar-action, .set-input { touch-action: manipulation; }
+.set-done, .set-delete, .workout-actions button, .text-btn, .snackbar-action, .set-input, .modal button, .picker-item { touch-action: manipulation; }
 .set-done, .set-delete { min-width: 48px; min-height: 48px; width: 48px; height: 48px; padding: 0; font-size: 1.3rem; }
 .set-done { color: var(--text-muted); }
 .set-done.on { background: var(--wk-done-bg); color: var(--wk-done-text); border-color: var(--wk-done-bg); font-weight: 700; }
@@ -58,16 +58,19 @@
 .snackbar-action { background: transparent; border-color: transparent; color: var(--wk-snack-action); font-weight: 700; padding: 0 12px; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; padding: 12px; z-index: 50; }
-.modal { background: var(--surface); border-radius: 12px; padding: 16px; width: min(100%, 480px); max-height: 90dvh; overflow-y: auto; }
-.modal-title { font-size: 1.2rem; margin: 0 0 8px; }
+.modal { background: var(--surface); border-radius: 12px; padding: 16px; width: min(100%, 480px); display: flex; flex-direction: column; max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain; }
+/* header and actions stay put; only the picker list (or the create form) scrolls, bounded by the modal's max-height */
+.modal-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.modal-title { flex: none; font-size: 1.2rem; margin: 0 0 8px; }
 .modal-text { margin: 0 0 12px; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.modal-actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .modal .danger { color: #ffb4b4; }
-.modal-form { display: flex; flex-direction: column; gap: 12px; }
+.modal-form { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .kind { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
 .kind label { display: flex; align-items: center; gap: 8px; min-height: 48px; }
 .kind input { min-width: 24px; min-height: 24px; }
+.picker { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 .picker-group { font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin: 12px 0 4px; }
 .picker-item { display: block; width: 100%; text-align: left; padding: 0 12px; margin-bottom: 4px; }
 

@@ -104,7 +104,7 @@ export function AddExerciseDialog({ exercises, inWorkout, onPick, onCreate, onCl
 
   return (
     <Modal title={creating ? 'Neue Übung' : 'Übung hinzufügen'} onClose={onClose} testId="add_exercise_dialog">
-      <div ref={body}>
+      <div ref={body} className="modal-body">
       {creating ? (
         <form className="modal-form" onSubmit={e => { e.preventDefault(); void submit(); }}>
           <label className="field">Name

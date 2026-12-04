@@ -49,6 +49,32 @@ describe('workout.css', () => {
     for (const sel of ['.set-done', '.set-delete', '.workout-actions button']) expect(m![1]).toContain(sel)
   })
 
+  it('pickerDialog_hasOwnBoundedScrollContainer', () => {
+    const modal = rule('.modal')
+    expect(modal).toMatch(/display:\s*flex/)
+    expect(modal).toMatch(/flex-direction:\s*column/)
+    expect(modal).toMatch(/max-height:\s*90dvh/)
+    expect(modal).toMatch(/overscroll-behavior:\s*contain/)
+    const body = rule('.modal-body')
+    expect(body).toMatch(/display:\s*flex/)
+    expect(body).toMatch(/flex-direction:\s*column/)
+    expect(body).toMatch(/min-height:\s*0/)
+    const picker = rule('.picker')
+    expect(picker).toMatch(/overflow-y:\s*auto/)
+    expect(picker).toMatch(/min-height:\s*0/)
+    expect(picker).toMatch(/overscroll-behavior:\s*contain/)
+    expect(picker).toMatch(/-webkit-overflow-scrolling:\s*touch/)
+    expect(picker).toMatch(/touch-action:\s*pan-y/)
+    expect(rule('.modal-actions')).toMatch(/flex:\s*none/) // actions stay visible below the list
+  })
+
+  it('modalButtons_neverDisableTouchPanning', () => {
+    expect(css).not.toMatch(/touch-action:\s*none/)
+    const m = /([^{}]*)\{[^}]*touch-action:\s*manipulation[^}]*\}/.exec(css)
+    expect(m![1]).toContain('.picker-item')
+    expect(m![1]).toContain('.modal button')
+  })
+
   it('contrast_newColors', () => {
     const t = (n: string) => variable(theme, n)
     const w = (n: string) => variable(css, n)
