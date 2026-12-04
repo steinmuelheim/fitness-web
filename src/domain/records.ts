@@ -6,7 +6,9 @@ export function estimatedMax(weightKg: number, reps: number): number {
 }
 
 export interface WeightBest { weightKg: number; reps: number; date: LocalDate }
-export interface SessionPoint { date: LocalDate; maxWeightKg: number; estimatedMax: number; bestReps: number }
+export interface SessionPoint { date: LocalDate; maxWeightKg: number; estimatedMax: number; bestReps: number;
+  /** Reps of the heaviest set of the session (ties: more reps); REPS_ONLY: the best reps. */
+  repsAtMaxWeight: number }
 
 const byDateThenStart = (a: Workout, b: Workout) =>
   a.date < b.date ? -1 : a.date > b.date ? 1 : a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : 0;
@@ -54,11 +56,14 @@ export function sessionPoints(ex: Exercise, workouts: Workout[]): SessionPoint[]
   for (const w of [...workouts].sort(byDateThenStart)) {
     const sets = doneSetsOf(w, ex).filter((s) => repsOnly || s.weightKg !== null);
     if (sets.length === 0) continue;
+    const maxWeightKg = repsOnly ? 0 : Math.max(...sets.map((s) => s.weightKg as number));
+    const bestReps = Math.max(...sets.map((s) => s.reps));
     points.push({
       date: w.date,
-      maxWeightKg: repsOnly ? 0 : Math.max(...sets.map((s) => s.weightKg as number)),
+      maxWeightKg,
       estimatedMax: Math.max(...sets.map((s) => (repsOnly ? s.reps : estimatedMax(s.weightKg as number, s.reps)))),
-      bestReps: Math.max(...sets.map((s) => s.reps)),
+      bestReps,
+      repsAtMaxWeight: repsOnly ? bestReps : Math.max(...sets.filter((s) => s.weightKg === maxWeightKg).map((s) => s.reps)),
     });
   }
   return points;

@@ -92,7 +92,13 @@ describe('sessionPoints', () => {
     expect(pts[1].bestReps).toBe(10);
     expect(pts[1].estimatedMax).toBeCloseTo(Math.max(estimatedMax(80, 5), estimatedMax(60, 10)), 9);
     const ro = sessionPoints(pullups, [workout('2026-01-01', [set(null, 9, true, 'pu')])]);
-    expect(ro).toEqual([{ date: '2026-01-01', maxWeightKg: 0, estimatedMax: 9, bestReps: 9 }]);
+    expect(ro).toEqual([{ date: '2026-01-01', maxWeightKg: 0, estimatedMax: 9, bestReps: 9, repsAtMaxWeight: 9 }]);
+  });
+  it('repsAtMaxWeight: reps of the heaviest set, ties -> more reps', () => {
+    const w = workout('2026-01-01', [set(80, 5), set(80, 7), set(60, 15), set(null, 30)]);
+    expect(sessionPoints(bench, [w])[0].repsAtMaxWeight).toBe(7);
+    expect(sessionPoints(bench, [w])[0].bestReps).toBe(15);
+    expect(sessionPoints(bench, [workout('2026-01-01', [set(85, 2), set(80, 9)])])[0].repsAtMaxWeight).toBe(2);
   });
   it('same date ordered by startedAt', () => {
     const a = workout('2026-01-01', [set(70, 5)], '2026-01-01T18:00:00.000Z');
