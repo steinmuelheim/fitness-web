@@ -37,7 +37,7 @@ export interface WorkoutScreenProps {
 }
 
 export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, externalLeaveMs = 3500, controllerFactory, nowMs = Date.now }: WorkoutScreenProps = {}) {
-  const { popIfCurrent } = useGuardedNavigate();
+  const { popIfCurrent, go } = useGuardedNavigate();
   const commits = useInputCommits();
   const { state, controller, initFailed } = useWorkoutController({ now, today, newId, controllerFactory, flushInputs: commits.flush });
   const nowRef = useRef(now ?? (() => new Date()));
@@ -78,6 +78,8 @@ export default function WorkoutScreen({ now, today, newId, snackbarMs = 6000, ex
   const header = (
     <>
       <header className="workout-header">
+        <button type="button" className="home-btn" data-testid="btn_home"
+          onClick={() => { commits.flush(); go(ROUTES.home); }}>Startseite</button>
         <h1>Training</h1>
         {state.elapsedStartedAt && (
           <span className="workout-elapsed" data-testid="elapsed">{formatElapsed(state.elapsedStartedAt, clock)}</span>

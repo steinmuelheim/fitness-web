@@ -295,6 +295,21 @@ describe('WorkoutScreen', () => {
     expect((await repo.workoutsNow()).filter((w) => w.finishedAt !== null)).toHaveLength(1)
   })
 
+  it('homeButton_leavesToHome_keepsWorkoutRunning_flushesEdit', async () => {
+    const user = userEvent.setup()
+    const repo = await showReady({ workouts: [running([set('s1', 'bench', 80, 5)])] })
+    await user.clear(input('reps_s1'))
+    await user.type(input('reps_s1'), '7') // pending edit of a done set, not blurred yet
+    expect(screen.getByTestId('btn_home')).toHaveTextContent('Startseite')
+    await user.dblClick(screen.getByTestId('btn_home'))
+    await waitFor(() => expect(screen.getByText('HOME')).toBeInTheDocument())
+    expect(screen.getByTestId('loc')).toHaveTextContent('/')
+    await waitFor(async () => expect((await stored(repo))!.sets[0].reps).toBe(7))
+    const w = (await stored(repo))!
+    expect(w.finishedAt).toBeNull()
+    expect(w.sets).toHaveLength(1)
+  })
+
   it('finishDisabledWhileLoading', async () => {
     const repo = new FitnessRepository(new FitnessDb('wk-' + Math.random()))
     vi.spyOn(repo, 'runningOrCreate').mockReturnValue(new Promise(() => undefined))

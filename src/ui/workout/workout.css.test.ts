@@ -34,7 +34,7 @@ const variable = (src: string, name: string) => {
 
 describe('workout.css', () => {
   it('touchTargets_haveMin48pxInCss', () => {
-    for (const sel of ['.set-done', '.set-delete']) {
+    for (const sel of ['.set-done', '.set-delete', '.home-btn']) {
       const d = rule(sel)
       expect(px(d, 'min-width')).toBeGreaterThanOrEqual(48)
       expect(px(d, 'min-height')).toBeGreaterThanOrEqual(48)
